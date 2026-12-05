@@ -1,0 +1,18 @@
+{
+  "vocab": [2, 512],
+  "dModel": [16, 8192],
+  "seqLen": [8, 2048],
+  "maxLayers": 256,
+  "layers": {
+    "attention": { "heads": [1, 64] },
+    "mlp": { "hidden": [16, 32768] },
+    "conv": { "kernel": [2, 64] }
+  },
+  "training": {
+    "pipeline": { "microbatchSize": [1, 8], "microbatches": [1, 32] },
+    "data": { "microbatchSize": [1, 64], "microbatches": [1, 256], "syncEvery": [1, 16] },
+    "steps": [1, 500]
+  },
+  "maxBoundaryBytes": 8388608,
+  "maxCorpusChars": 100000
+}
