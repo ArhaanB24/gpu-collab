@@ -1,0 +1,18 @@
+# == Render Blueprint: coordinator ==
+# Deploys server/ (FastAPI WebSocket coordinator) from its Dockerfile. The web app is deployed
+# separately on Vercel (root directory web/). Rooms live in memory, so exactly one instance:
+# the free plan sleeps after 15 idle minutes and may restart at any time, which ends open rooms.
+# ALLOWED_ORIGINS is entered in the dashboard on first deploy (the Vercel URL, e.g. https://x.vercel.app).
+services:
+  - type: web
+    runtime: docker
+    name: gpu-collab-coordinator
+    plan: free
+    region: oregon
+    rootDir: server
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /healthz
+    autoDeployTrigger: commit
+    envVars:
+      - key: ALLOWED_ORIGINS
+        sync: false
