@@ -1,0 +1,21 @@
+[project]
+name = "gpu-collab-server"
+version = "0.1.0"
+description = "Room coordinator and WebSocket relay for collaborative pipeline-parallel training"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi==0.165.0",
+    "pydantic==2.14.4",
+    "uvicorn[standard]==0.54.0",
+]
+
+[dependency-groups]
+dev = [
+    "httpx==0.28.1",
+    "pytest==9.2.0",
+    "ruff==0.17.6",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
