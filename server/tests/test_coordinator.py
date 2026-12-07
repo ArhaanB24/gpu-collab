@@ -214,7 +214,6 @@ def test_bad_config_is_rejected_with_reason(env):
     for patch, expected in [
         ({"corpus": CORPUS + "!"}, "distinct characters"),
         ({"corpus": "ab", "model": short_model}, "shorter"),
-        ({"corpus": "x" * 100_001}, "100000"),
         ({"model": {**CFG["model"], "layers": [{"type": "lstm"}]}}, "lstm"),
         ({"model": {**CFG["model"], "layers": []}}, "at least 1"),
         (

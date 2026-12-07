@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Corpus } from "@/lib/train/dataset";
-import { EXAMPLE_MODEL_JSON, MAX_CORPUS_CHARS, parseRunFile, withTrainingOptions } from "@/lib/train/runFile";
+import { EXAMPLE_MODEL_JSON, parseRunFile, withTrainingOptions } from "@/lib/train/runFile";
 import { TEST_CORPUS } from "./helpers/pipeline";
 
 const withEdit = (edit: (doc: Record<string, Record<string, unknown>>) => void) => {
@@ -59,7 +59,7 @@ describe("parseRunFile", () => {
     { name: "missing key", json: withEdit((d) => { delete d.model.dModel; }), text: TEST_CORPUS, error: "model.dModel is required" },
     { name: "unknown key", json: withEdit((d) => { d.model.nBlocks = 3; }), text: TEST_CORPUS, error: "model.nBlocks is not a known" },
     { name: "empty layers", json: withEdit((d) => { d.model.layers = []; }), text: TEST_CORPUS, error: "non-empty list" },
-    { name: "unknown layer type", json: withLayers([{ type: "lstm" }]), text: TEST_CORPUS, error: "must be one of: attention, mlp, conv" },
+    { name: "unknown layer type", json: withLayers([{ type: "lstm" }]), text: TEST_CORPUS, error: "must be one of: attention, mlp, dense, gelu, nn.Linear, conv" },
     { name: "layer typo", json: withLayers([{ type: "mlp", hidden: 64, hiden: 1 }]), text: TEST_CORPUS, error: "hiden is not a known" },
     { name: "heads not dividing width", json: withLayers([{ type: "attention", heads: 3 }]), text: TEST_CORPUS, error: "must divide model.dModel" },
     { name: "conv kernel too large", json: withLayers([{ type: "conv", kernel: 99 }]), text: TEST_CORPUS, error: "kernel must be between 2" },
@@ -69,7 +69,6 @@ describe("parseRunFile", () => {
     { name: "pipeline boundary tensor over 8 MB", json: withEdit((d) => { d.training.parallelism = "pipeline"; d.training.microbatchSize = 8; Object.assign(d.model, { dModel: 2048, seqLen: 256, layers: [{ type: "mlp", hidden: 64 }] }); }), text: TEST_CORPUS.repeat(2), error: "microbatchSize or seqLen" },
     { name: "non-integer", json: withEdit((d) => { d.training.steps = 2.5; }), text: TEST_CORPUS, error: "whole number" },
     { name: "corpus too short", json: EXAMPLE_MODEL_JSON, text: "abc", error: "at least seqLen + 2" },
-    { name: "corpus too long", json: EXAMPLE_MODEL_JSON, text: "ab".repeat(MAX_CORPUS_CHARS), error: "the limit is" },
   ])("rejects $name", ({ json, text, error }) => {
     const r = parseRunFile(json, text);
     expect(!r.ok && r.errors.join("\n")).toContain(error);
@@ -113,3 +112,39 @@ describe("exchange options (data mode)", () => {
   });
 });
 
+
+it("accepts a corpus larger than the old control frame", () => {
+  expect(parseRunFile(EXAMPLE_MODEL_JSON, "ab".repeat(600000)).ok).toBe(true);
+});
+
+it("round-trips Unicode text with the learned BPE merges and accepts standalone linear layers", () => {
+  const text = "hello 🌎 café\n".repeat(300);
+  const doc = JSON.parse(EXAMPLE_MODEL_JSON);
+  doc.tokenizer = { type: "bpe", vocabSize: 265 };
+  doc.model.layers = [{ type: "nn.Linear", bias: false }];
+  const result = parseRunFile(JSON.stringify(doc), text);
+  expect(result.ok).toBe(true);
+  if (!result.ok) return;
+  const { tokenizer, corpus, model } = result.config;
+  const words = Array.from({ length: 256 }, (_, i) => [i]);
+  for (const [a, b] of tokenizer!.merges) words.push([...words[a], ...words[b]]);
+  expect(words.length).toBe(model.vocab);
+  expect(corpus.length).toBeLessThan(text.length);
+  const bytes = Array.from(corpus).flatMap(token => words[token.charCodeAt(0)]);
+  expect(new TextDecoder().decode(Uint8Array.from(bytes))).toBe(text);
+});
+
+it("validates classifier activation choices against hidden depth and class count", () => {
+  const doc = {
+    ...JSON.parse(EXAMPLE_MODEL_JSON),
+    format: "gpu-collab/classifier@1",
+    model: { inputs: 1, classes: 2, initStd: 0.1, hidden: [8, 4] },
+  };
+  const parse = (overrides: object) => parseRunFile(JSON.stringify({ ...doc, model: { ...doc.model, ...overrides } }), "-1,0\n1,1");
+  const shared = parse({ activations: "sigmoid" });
+  expect(shared.ok && shared.config.model.activations).toEqual(["sigmoid", "sigmoid"]);
+  expect(parse({ activations: ["tanh"] }).ok).toBe(false);
+  expect(parse({ activations: "unknown" }).ok).toBe(false);
+  expect(parse({ outputActivation: "sigmoid", classes: 3 }).ok).toBe(false);
+  expect(parse({ activations: ["tanh", "elu"], outputActivation: "sigmoid" }).ok).toBe(true);
+});

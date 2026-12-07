@@ -11,7 +11,7 @@ const ASSUMED_UPLOAD_MB_PER_S = 5;
 const SYNC_EVERY_CHOICES = [1, 2, 4, 8, 16];
 
 const OPTIONS: Array<{ value: Parallelism; label: string; hint: string }> = [
-  { value: "data", label: "Split by data (data parallel)", hint: "every device trains the whole model on part of each step; fastest when the model fits on each device" },
+  { value: "data", label: "Split by data (data parallel)", hint: "every device trains the whole model on part of each step; can speed up training when the model fits on each device and the connection is fast" },
   { value: "pipeline", label: "Split by layers (pipeline)", hint: "each device holds some layers; for models too big for one device" },
 ];
 
@@ -56,14 +56,14 @@ function ExchangeOptions({ value, onChange, paramCount, devices }: Omit<Props, "
       <label className="flex items-center gap-2">
         <span>Swap every</span>
         <select className="input py-0 text-xs" value={value.syncEvery} onChange={(e) => onChange({ syncEvery: Number(e.currentTarget.value) })} aria-label="swap every N steps">
-          {SYNC_EVERY_CHOICES.map((k) => <option key={k} value={k}>{k === 1 ? "step (gradients)" : `${k} steps (average weights)`}</option>)}
+          {[...new Set([...SYNC_EVERY_CHOICES, value.syncEvery])].sort((a, b) => a - b).map((k) => <option key={k} value={k}>{k === 1 ? "step (gradients)" : `${k} steps (average weights)`}</option>)}
         </select>
         <span className="text-white/50">{value.syncEvery > 1 ? "less traffic, but each device trains on its own between swaps, which can train worse" : "exact data-parallel training"}</span>
       </label>
       {perPeerMb !== null && (
         <p className="text-white/50" data-testid="network-cost">
           Each device uploads about {(perPeerMb * peers).toFixed(1)} MB per step ({perPeerMb.toFixed(1)} MB to each of {peers} other device{peers === 1 ? "" : "s"}) ≈ {((perPeerMb * peers) / ASSUMED_UPLOAD_MB_PER_S).toFixed(1)} s at {ASSUMED_UPLOAD_MB_PER_S} MB/s upload
-          (much less between devices on the same network). If the benchmark&apos;s Sync ms is larger than its compute time, try swapping every 4 steps.
+          (much less between devices on the same network).
         </p>
       )}
     </div>

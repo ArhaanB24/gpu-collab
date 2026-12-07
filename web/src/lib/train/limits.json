@@ -13,6 +13,5 @@
     "data": { "microbatchSize": [1, 64], "microbatches": [1, 256], "syncEvery": [1, 16] },
     "steps": [1, 500]
   },
-  "maxBoundaryBytes": 8388608,
-  "maxCorpusChars": 100000
+  "maxBoundaryBytes": 8388608
 }

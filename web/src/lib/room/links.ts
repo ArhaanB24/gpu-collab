@@ -18,3 +18,5 @@ export function parseLink(search: string, hash: string): RoomLink | null {
   if (!roomId || !secret) return null;
   return { roomId, secret, apiBase: q.get("api") ?? defaultApiBase(), hostToken: h.get("h") ?? undefined };
 }
+
+export const isDevTunnel = (hostname: string) => hostname === process.env.NEXT_PUBLIC_DEV_TUNNEL_HOST;

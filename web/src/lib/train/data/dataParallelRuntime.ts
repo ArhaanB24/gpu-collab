@@ -9,6 +9,7 @@
  */
 import { EngineSpec, StageEngine } from "../engine";
 import { RunConfig, tokensPerStep } from "../config";
+import { ClassificationRows } from "../classifier";
 import { Corpus } from "../dataset";
 import { paramShapes } from "../model";
 import { rehearseUpdate } from "../fitProbe";
@@ -77,13 +78,14 @@ export class DataParallelRuntime {
   private grads = new Map<number, GradientCollector>();
   private states = new Map<number, StateCollector>();
   private rounds: ChecksumCollector[] = [];
-  private readonly corpus: Corpus;
+  private readonly corpus: Corpus | ClassificationRows;
   private readonly ctx: ExchangeContext;
   private readonly peers: number[];
   private readonly interval: number;
 
   constructor(private deps: DataDeps, private info: DataRunInfo) {
-    this.corpus = new Corpus(info.config.corpus);
+    const { model, corpus, tokenizer } = info.config;
+    this.corpus = model.hiddenWidths ? new ClassificationRows(corpus, model.dModel, model.vocab) : new Corpus(corpus, tokenizer);
     this.peers = Array.from({ length: info.replicas }, (_, i) => i).filter((i) => i !== info.replica);
     this.interval = info.checksumInterval ?? DEFAULT_CHECKSUM_INTERVAL;
     this.ctx = {
@@ -165,7 +167,7 @@ export class DataParallelRuntime {
   private async trainMicrobatch(step: number, mb: number): Promise<number> {
     const c = this.info.config, e = this.deps.engine;
     const batch = this.corpus.sampleBatch(c.seed, step, mb, c.microbatchSize, c.model.seqLen);
-    const input = e.inputIds(batch.ids);
+    const input = "features" in batch ? e.inputActivation(batch.features) : e.inputIds(batch.ids);
     const { lossSum } = e.forwardLossBackward(input, batch.targets, 1 / tokensPerStep(c));
     const loss = await lossSum;
     e.free(input);

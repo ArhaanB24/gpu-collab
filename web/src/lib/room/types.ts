@@ -64,6 +64,7 @@ export interface ConfigSummary {
   microbatches: number;
   microbatchSize: number;
   corpusChars: number;
+  tokenization?: "character" | "bpe";
   corpusSha256: string;
 }
 

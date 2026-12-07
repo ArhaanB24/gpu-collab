@@ -87,7 +87,7 @@ export class StageRuntime {
     this.T = c.model.seqLen;
     this.M = c.microbatches;
     this.limit = this.S - this.s;
-    this.corpus = new Corpus(c.corpus);
+    this.corpus = new Corpus(c.corpus, c.tokenizer);
     this.actShape = [this.B * this.T, c.model.dModel];
     // Upstream may be one microbatch ahead of our limit, plus slack for the next step's first sends.
     this.maxQueuedBytes = (this.S + 2) * boundaryBytes(c);

@@ -7,7 +7,7 @@ import { isReplicaEntry } from "@/lib/room/types";
 import { RoomLink, buildLink, parseLink } from "@/lib/room/links";
 import { tokensPerStep } from "@/lib/train/config";
 import { countParams, describeLayers } from "@/lib/train/modelInfo";
-import { MAX_CORPUS_CHARS, MAX_MODEL_FILE_BYTES, TrainingOverrides, parseRunFile, withTrainingOptions } from "@/lib/train/runFile";
+import { MAX_MODEL_FILE_BYTES, parseRunFile, withTrainingOptions } from "@/lib/train/runFile";
 import { LogEvent } from "@/lib/logging/events";
 import { exportJsonl, readEvents } from "@/lib/logging/idb";
 import { Benchmark } from "./Benchmark";
@@ -16,16 +16,18 @@ import { Timeline } from "./Timeline";
 import { CopyButton } from "./CopyButton";
 import { downloadParts, downloadText } from "./download";
 import { ModePicker } from "./ModePicker";
+import { ModelEditor, readModelDocument } from "./ModelEditor";
+import { isDevTunnel } from "@/lib/room/links";
 import { ModelHelpDialog } from "./ModelHelpDialog";
 
 const STATE_LABEL: Record<string, string> = { lobby: "Lobby", starting: "Initialising GPUs", running: "Training", complete: "Complete", failed: "Failed", stopped: "Stopped" };
 const CONNECTION_LABEL: Record<string, string> = { idle: "not joined", connecting: "connecting…", open: "connected", closed: "disconnected", rejected: "refused" };
 
-function useRoom(link: RoomLink | null, name: string) {
+function useRoom(link: RoomLink | null, name: string, diagnostics: boolean) {
   const client = useMemo(() => new RoomClient(), []);
   useEffect(() => () => client.close(), [client]);
   const snap = useSyncExternalStore(client.subscribe, client.getSnapshot, client.getSnapshot);
-  return { client, snap, join: () => link && client.connect({ ...link, name }) };
+  return { client, snap, join: () => link && client.connect({ ...link, name, diagnostics }) };
 }
 
 export function RoomView() {
@@ -39,12 +41,12 @@ export function RoomView() {
   const [fileError, setFileError] = useState<string | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
   const [history, setHistory] = useState<LogEvent[]>([]);
-  /** Lobby choices layered over the file's training keys; empty means follow the file. */
-  const [overrides, setOverrides] = useState<TrainingOverrides>({});
-  const { client, snap, join } = useRoom(link, name);
+  const [diagnostics, setDiagnostics] = useState(false);
+  const { client, snap, join } = useRoom(link, name, diagnostics);
+  const draft = useMemo(() => readModelDocument(modelJson), [modelJson]);
   const parsed = useMemo(
-    () => (modelJson !== null && corpus !== null ? parseRunFile(withTrainingOptions(modelJson, overrides), corpus) : null),
-    [modelJson, corpus, overrides],
+    () => (modelJson !== null && corpus !== null ? parseRunFile(modelJson, corpus) : null),
+    [modelJson, corpus],
   );
   const config = parsed?.ok ? parsed.config : null;
   const isConnectedHost = snap.connection === "open" && !!snap.me?.host;
@@ -58,7 +60,9 @@ export function RoomView() {
     setLink(parseLink(window.location.search, window.location.hash));
     setName(localStorage.getItem("gpucollab.name") ?? `guest-${Math.floor(Math.random() * 900 + 100)}`);
     setReady(true);
-    readEvents({}, 3000).then(setHistory).catch(() => undefined);
+    const dev = isDevTunnel(window.location.hostname);
+    setDiagnostics(dev);
+    if (dev) readEvents({}, 3000).then(setHistory).catch(() => undefined);
   }, []);
 
   // Whoever holds the host link just created the room; making them click Join as well was a dead step.
@@ -85,13 +89,13 @@ export function RoomView() {
   // Only this device's own step stats reach it, so only its own share can be shown.
   const shareOf = (replica: number) =>
     myInfo?.stage === replica && lastStep?.mbEnd !== undefined ? ` · microbatches ${lastStep.mbStart}–${lastStep.mbEnd - 1} last step` : "";
-  const merged = dedupe([...history, ...snap.localLog]);
+  const merged = diagnostics ? dedupe([...history, ...snap.localLog]) : [];
   const guestLink = buildLink(window.location.origin, link, false);
   const startBlockers = [
     readyCount < 1 && "enable at least one GPU (\"Enable my GPU\" above)",
-    modelJson === null && "choose a model.json",
+    !modelJson?.trim() && "add a model configuration",
     corpus === null && "choose a training text file",
-    parsed && !parsed.ok && "fix the errors in the files",
+    parsed && !parsed.ok && "fix the model or training text errors",
   ].filter((b): b is string => typeof b === "string");
 
   const pickFile = async (input: HTMLInputElement, kind: "model" | "corpus") => {
@@ -99,9 +103,8 @@ export function RoomView() {
     // Reset so re-picking the same file after editing it fires onChange again.
     input.value = "";
     if (!file) return;
-    const limit = kind === "model" ? MAX_MODEL_FILE_BYTES : MAX_CORPUS_CHARS * 4;
-    if (file.size > limit) {
-      setFileError(`${file.name} is larger than ${limit.toLocaleString()} bytes`);
+    if (kind === "model" && file.size > MAX_MODEL_FILE_BYTES) {
+      setFileError(`${file.name} is larger than ${MAX_MODEL_FILE_BYTES.toLocaleString()} bytes`);
       return;
     }
     setFileError(null);
@@ -118,7 +121,7 @@ export function RoomView() {
         <h1 className="text-xl font-semibold">GPU Collab room <span className="mono text-white/50">{link.roomId}</span></h1>
         <span className="rounded bg-white/10 px-2 py-0.5 text-sm" data-testid="room-state">{STATE_LABEL[state]}</span>
         <span className="text-sm text-white/50">{CONNECTION_LABEL[snap.connection] ?? snap.connection}</span>
-        {snap.clock && <span className="text-xs text-white/40">clock offset {snap.clock.offsetMs.toFixed(0)} ms (rtt {snap.clock.rttMs.toFixed(0)} ms)</span>}
+        {diagnostics && snap.clock && <span className="text-xs text-white/40">clock offset {snap.clock.offsetMs.toFixed(0)} ms (rtt {snap.clock.rttMs.toFixed(0)} ms)</span>}
       </header>
 
       {snap.connection === "idle" && (
@@ -141,16 +144,16 @@ export function RoomView() {
           <h2 className="font-medium">Your GPU</h2>
           {snap.gpu.status === "off" && (
             <div className="space-y-2">
-              <p className="text-sm text-white/70">Nothing runs on your GPU until you opt in. Training uses WebGPU in a background worker; logs never contain weights, tensors or training text.</p>
-              <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={telemetry} onChange={(e) => setTelemetry(e.target.checked)} /> Share device telemetry (timings, sizes, errors) with the host</label>
-              <button className="btn" onClick={() => client.enableGpu(telemetry)} disabled={active}>Enable my GPU and mark ready</button>
+              <p className="text-sm text-white/70">Nothing runs on your GPU until you opt in. Training uses WebGPU in a background worker.</p>
+              {diagnostics && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={telemetry} onChange={(e) => setTelemetry(e.target.checked)} /> Share device telemetry (timings, sizes, errors) with the host</label>}
+              <button className="btn" onClick={() => client.enableGpu(diagnostics && telemetry)} disabled={active}>Enable my GPU and mark ready</button>
             </div>
           )}
           {snap.gpu.status === "starting" && <p className="text-sm">Requesting WebGPU adapter…</p>}
           {snap.gpu.status === "ready" && (
             <div className="flex flex-wrap items-center gap-3 text-sm">
               <span className="text-emerald-300">Ready · {snap.gpu.caps?.description || snap.gpu.caps?.vendor || "WebGPU device"}</span>
-              <label className="flex items-center gap-2"><input type="checkbox" checked={snap.telemetryOptIn} onChange={(e) => client.setTelemetry(e.target.checked)} /> share telemetry with host</label>
+              {diagnostics && <label className="flex items-center gap-2"><input type="checkbox" checked={snap.telemetryOptIn} onChange={(e) => client.setTelemetry(e.target.checked)} /> share telemetry with host</label>}
               <button className="btn-ghost" onClick={() => client.disableGpu()} disabled={active}>Release GPU</button>
             </div>
           )}
@@ -195,39 +198,46 @@ export function RoomView() {
               <li key={p.id} className="flex items-center gap-2">
                 <span className={`h-2 w-2 rounded-full ${p.ready ? "bg-emerald-400" : "bg-white/30"}`} />
                 {p.name}{p.host && " (host)"}{p.id === me?.id && " (you)"}
-                <span className="text-xs text-white/40">{p.ready ? "GPU ready" : "not ready"}{p.telemetry ? " · telemetry" : ""}</span>
+                <span className="text-xs text-white/40">{p.ready ? "GPU ready" : "not ready"}{diagnostics && p.telemetry ? " · telemetry" : ""}</span>
                 {p.stage !== null && <span className="text-xs text-indigo-300">{unit} {p.stage}</span>}
               </li>
             ))}
           </ul>
           <p className="mt-3 text-xs text-white/60" data-testid="config-summary">
             {summary
-              ? `Model: ${describeLayers(summary.model.layers)} · width ${summary.model.dModel} · seq ${summary.model.seqLen} · ${countParams(summary.model).toLocaleString()} parameters · ${summary.steps} steps · ${summary.corpusChars.toLocaleString()} chars of text (sha256 ${summary.corpusSha256})`
-              : isHost ? "Choose a model.json and a training text file below." : "Waiting for the host to choose a model."}
+              ? summary.model.hiddenWidths ? `Classifier · ${[summary.model.dModel, ...summary.model.hiddenWidths, summary.model.outputActivation === "sigmoid" ? 1 : summary.model.vocab].join(" → ")} · ${countParams(summary.model).toLocaleString()} parameters` : `Model: ${describeLayers(summary.model.layers)} · width ${summary.model.dModel} · seq ${summary.model.seqLen} · ${countParams(summary.model).toLocaleString()} parameters · ${summary.steps} steps · ${summary.corpusChars.toLocaleString()} ${summary.tokenization === "bpe" ? "BPE tokens" : "chars of text"}${diagnostics ? ` (sha256 ${summary.corpusSha256})` : ""}`
+              : isHost ? "Set up your model and add training text below." : "Waiting for the host to choose a model."}
           </p>
           {isHost && me && (
             <div className="mt-3 space-y-2 border-t border-white/10 pt-3">
               <div className="flex flex-wrap items-center gap-2 text-sm">
-                <label className="btn-ghost cursor-pointer">{fileNames.model ? `model: ${fileNames.model}` : "Choose model.json"}<input className="sr-only" type="file" accept="application/json,.json" aria-label="model.json file" onChange={(e) => pickFile(e.currentTarget, "model")} /></label>
-                <label className="btn-ghost cursor-pointer">{fileNames.corpus ? `text: ${fileNames.corpus}` : "Choose training text"}<input className="sr-only" type="file" accept="text/plain,.txt" aria-label="training text file" onChange={(e) => pickFile(e.currentTarget, "corpus")} /></label>
+                <label className="btn-ghost cursor-pointer">{fileNames.model ? `model: ${fileNames.model}` : "Choose model.json"}<input className="sr-only" type="file" disabled={active} accept="application/json,.json" aria-label="model.json file" onChange={(e) => pickFile(e.currentTarget, "model")} /></label>
+                <label className="btn-ghost cursor-pointer">{fileNames.corpus ? `text: ${fileNames.corpus}` : "Choose TXT or CSV"}<input className="sr-only" type="file" disabled={active} accept="text/plain,text/csv,.txt,.csv" aria-label="training text file" onChange={(e) => pickFile(e.currentTarget, "corpus")} /></label>
                 <button className="underline text-white/60" onClick={() => setHelpOpen(true)}>How do I define my model?</button>
               </div>
+              <ModelEditor text={modelJson} onChange={setModelJson} disabled={active} />
               {fileError && <p className="text-xs text-red-300" role="alert">{fileError}</p>}
               {parsed && !parsed.ok && (
                 <ul className="list-disc pl-5 text-xs text-red-300" role="alert" data-testid="config-errors">{parsed.errors.map((m) => <li key={m}>{m}</li>)}</ul>
               )}
-              <ModePicker
-                value={{ parallelism: overrides.parallelism ?? config?.parallelism ?? "pipeline", gradientPrecision: overrides.gradientPrecision ?? config?.gradientPrecision ?? "bf16", syncEvery: overrides.syncEvery ?? config?.syncEvery ?? 1 }}
-                onChange={(o) => setOverrides((prev) => ({ ...prev, ...o }))}
+              {!(draft && "hidden" in draft.model) && <ModePicker
+                value={{
+                  parallelism: draft?.training.parallelism === "data" ? "data" : "pipeline",
+                  gradientPrecision: draft?.training.gradientPrecision === "f32" ? "f32" : "bf16",
+                  syncEvery: typeof draft?.training.syncEvery === "number" ? draft.training.syncEvery : 1,
+                }}
+                onChange={(options) => {
+                  if (modelJson !== null) setModelJson(withTrainingOptions(modelJson, options));
+                }}
                 paramCount={config ? countParams(config.model) : null}
                 devices={readyCount}
-                disabled={active}
-              />
-              {config && <p className="text-xs text-white/50">{tokensPerStep(config)} tokens per optimizer update · {config.model.layers.length} layers · {countParams(config.model).toLocaleString()} parameters</p>}
+                disabled={active || !draft}
+              />}
+              {config && <p className="text-xs text-white/50">{tokensPerStep(config)} {config.model.hiddenWidths ? "examples" : "tokens"} per optimizer update · {config.model.hiddenWidths ? config.model.hiddenWidths.length + 1 : config.model.layers.length} layers · {countParams(config.model).toLocaleString()} parameters</p>}
               {!active && startBlockers.length > 0 && <p className="text-xs text-amber-200/80" data-testid="start-blockers">To start: {startBlockers.join(" · ")}</p>}
               <div className="flex flex-wrap gap-2">
                 <button className="btn" disabled={active || readyCount < 1 || !config} onClick={() => config && client.startRun(config)} data-testid="start-button">Start training ({readyCount} device{readyCount === 1 ? "" : "s"})</button>
-                <button className="btn-ghost" disabled={active || readyCount < 1 || !config} onClick={() => config && client.startSweep(config)}>Benchmark sweep</button>
+                {diagnostics && <button className="btn-ghost" disabled={active || readyCount < 1 || !config} onClick={() => config && client.startSweep(config)}>Benchmark sweep</button>}
               </div>
               <div className="flex flex-wrap items-center gap-2 text-xs text-white/50">
                 <span>Invite others (this link has no host rights):</span>
@@ -261,16 +271,19 @@ export function RoomView() {
 
       {snap.losses.length > 0 && <LossChart points={snap.losses.map((s) => ({ x: s.step, y: s.loss }))} />}
 
-      <LogPanel title="My device log (persisted on this device)" events={merged} filenamePrefix="device" onExportAll={() => exportJsonl()} />
-
-      {isHost && (
+      {diagnostics && (
         <>
-          <LogPanel title="Combined log (coordinator + opted-in devices)" events={snap.hostLog} filenamePrefix="combined" onExportAll={() => client.downloadCombinedLog()} />
-          <Timeline events={snap.hostLog} />
+          <LogPanel title="My device log (persisted on this device)" events={merged} filenamePrefix="device" onExportAll={() => exportJsonl()} />
+          {isHost && (
+            <>
+              <LogPanel title="Combined log (coordinator + opted-in devices)" events={snap.hostLog} filenamePrefix="combined" onExportAll={() => client.downloadCombinedLog()} />
+              <Timeline events={snap.hostLog} />
+            </>
+          )}
+          <Benchmark runs={snap.benchmarks} isHost={isHost} canSweep={!active && readyCount > 0 && !!config} onSweep={() => config && client.startSweep(config)} />
+          <button className="btn-ghost" onClick={async () => downloadText("device-log.jsonl", await exportJsonl())}>Export my full device log</button>
         </>
       )}
-      <Benchmark runs={snap.benchmarks} isHost={isHost} canSweep={!active && readyCount > 0 && !!config} onSweep={() => config && client.startSweep(config)} />
-      <button className="btn-ghost" onClick={async () => downloadText("device-log.jsonl", await exportJsonl())}>Export my full device log</button>
     </main>
   );
 }

@@ -2,15 +2,15 @@
 
 /** Landing page: create a room (becomes host) or paste a join link. */
 import { useState } from "react";
-import { buildLink, defaultApiBase, parseLink } from "@/lib/room/links";
+import { buildLink, defaultApiBase, isDevTunnel, parseLink } from "@/lib/room/links";
 
 export default function Home() {
-  const [api, setApi] = useState(defaultApiBase());
   const [joinLink, setJoinLink] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
   async function create() {
+    const api = isDevTunnel(window.location.hostname) ? window.location.origin : defaultApiBase();
     setBusy(true);
     setError("");
     try {
@@ -37,12 +37,9 @@ export default function Home() {
   return (
     <main className="mx-auto max-w-2xl space-y-6 p-8">
       <h1 className="text-3xl font-semibold">GPU Collab</h1>
-      <p className="text-white/70">Up to five people train one small model together. The host uploads a model definition and a training text; one device runs the whole model, and with two to five it is split into one pipeline stage per GPU. All GPU math runs in your browser with WebGPU.</p>
+      <p className="text-white/70">Train a model with up to five people using your browser GPUs. Set up a model, add training text, and share an invite to train together.</p>
       <section className="panel space-y-3">
         <h2 className="font-medium">Create a room</h2>
-        <label className="block text-sm text-white/60">Coordinator URL
-          <input className="input mt-1 w-full" value={api} onChange={(e) => setApi(e.target.value)} />
-        </label>
         <button className="btn" onClick={create} disabled={busy}>{busy ? "Creating…" : "Create room as host"}</button>
       </section>
       <form className="panel space-y-3" onSubmit={(e) => { e.preventDefault(); join(); }}>

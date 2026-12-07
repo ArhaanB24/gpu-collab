@@ -8,13 +8,27 @@
  * shape, so a stage boundary is always one fixed-shape tensor whatever the layers inside are.
  */
 export type LayerSpec =
+  | { type: "nn.Linear"; bias?: boolean }
+  | { type: "dense" }
+  | { type: "gelu" }
   | { type: "attention"; heads: number }
   | { type: "mlp"; hidden: number }
   | { type: "conv"; kernel: number };
 
 export type LayerType = LayerSpec["type"];
 
+export const ACTIVATIONS = ["relu", "sigmoid", "tanh", "leaky_relu", "elu", "gelu", "silu", "softplus", "linear", "softmax"] as const;
+export type Activation = typeof ACTIVATIONS[number];
+
+export function classifierOutputs(model: ModelConfig) {
+  return model.outputActivation === "sigmoid" ? 1 : model.vocab;
+}
+
 export interface ModelConfig {
+  activations?: Activation[];
+  outputActivation?: "softmax" | "sigmoid";
+  /** Prepared numeric classification: input width = dModel, output classes = vocab. */
+  hiddenWidths?: number[];
   vocab: number;
   dModel: number;
   seqLen: number;
@@ -30,6 +44,7 @@ export type GradientPrecision = "bf16" | "f32";
 export const GRADIENT_PRECISIONS: GradientPrecision[] = ["bf16", "f32"];
 
 export interface RunConfig {
+  tokenizer?: import("./bpe").ByteBpe;
   parallelism: Parallelism;
   model: ModelConfig;
   /** Sequences per microbatch. */

@@ -2,10 +2,14 @@
  * Human-readable facts about a model (size, layer summary). Separate from layers.ts because the
  * UI and the lobby summary need these without pulling in any tensor code.
  */
-import { LayerSpec, ModelConfig } from "./config";
+import { classifierOutputs, LayerSpec, ModelConfig } from "./config";
 import { layerParamCount } from "./layers";
 
 export function countParams(m: ModelConfig): number {
+  if (m.hiddenWidths) {
+    const widths = [m.dModel, ...m.hiddenWidths, classifierOutputs(m)];
+    return widths.slice(1).reduce((n, width, i) => n + (widths[i] + 1) * width, 0);
+  }
   const embeddings = (m.vocab + m.seqLen) * m.dModel;
   const head = 2 * m.dModel + m.dModel * m.vocab;
   return embeddings + head + m.layers.reduce((n, l) => n + layerParamCount(m.dModel, l), 0);
@@ -15,6 +19,9 @@ export function describeLayer(l: LayerSpec): string {
   switch (l.type) {
     case "attention": return `attention (${l.heads} heads)`;
     case "mlp": return `mlp (hidden ${l.hidden})`;
+    case "nn.Linear": return "linear";
+    case "dense": return "dense";
+    case "gelu": return "GELU";
     case "conv": return `conv (kernel ${l.kernel})`;
   }
 }

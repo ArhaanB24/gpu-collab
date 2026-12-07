@@ -2,7 +2,7 @@
 
 /** Explains the model.json format; separate from RoomView so the example stays next to the parser. */
 import { useEffect } from "react";
-import { EXAMPLE_MODEL_JSON, MAX_CORPUS_CHARS, MAX_LAYERS, MODEL_FORMAT } from "@/lib/train/runFile";
+import { EXAMPLE_MODEL_JSON, MAX_LAYERS, MODEL_FORMAT } from "@/lib/train/runFile";
 import LIMITS from "@/lib/train/limits.json";
 
 const range = ([lo, hi]: number[]) => `${lo}–${hi}`;
@@ -25,36 +25,30 @@ export function ModelHelpDialog({ onClose }: { onClose: () => void }) {
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm" onClick={onClose} role="dialog" aria-modal="true" aria-label="How to define your model" data-testid="model-help">
       <div className="max-h-[90vh] w-full max-w-2xl space-y-3 overflow-y-auto rounded-lg border border-white/15 bg-[#12151c] p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <h2 className="text-lg font-semibold">Bring your own model</h2>
-        <p className="text-sm text-white/70">
-          The host uploads two files. They are read as data and never executed. You describe a stack of layers; everyone in the room trains it.
-        </p>
         <ol className="list-decimal space-y-2 pl-5 text-sm text-white/80">
-          <li>
-            <span className="mono">model.json</span> (format <span className="mono">{MODEL_FORMAT}</span>). Every key is required; there are no defaults.
-          </li>
-          <li>
-            A plain-text training file (UTF-8, up to {MAX_CORPUS_CHARS.toLocaleString()} characters, at least <span className="mono">seqLen + 2</span> long). Each distinct character becomes one token.
-          </li>
+          <li>Choose a model preset, paste a configuration, or open a <code>model.json</code> file for a language model (<code>{MODEL_FORMAT}</code>) or numeric classifier (<code>gpu-collab/classifier@1</code>). Use the controls or edit the JSON directly.</li>
+          <li>Add a UTF-8 TXT or CSV file. For language models, CSV headers, delimiters, and values all become training text. The coordinator and participating devices receive the corpus, so choose data you can share with everyone in the room.</li>
         </ol>
-        <h3 className="text-sm font-medium">Layer types</h3>
+        <h3 className="text-sm font-medium">Prepared numeric data</h3>
+        <p className="text-sm text-white/70">Choose the feed-forward classifier preset for labeled rows. Upload a headerless numeric CSV with your selected features followed by an integer class ID starting at zero. Set inputs, hidden widths, and classes in the editor. Select an activation for each hidden layer. Softmax trains with categorical cross-entropy. For two classes, sigmoid trains one output with binary cross-entropy. Each device trains on a share of the examples.</p>
+        <h3 className="text-sm font-medium">Tokenization for language models</h3>
+        <p className="text-sm text-white/70">Character mode is the default and supports {range(LIMITS.vocab)} distinct characters. Byte-pair encoding (BPE) starts with 256 UTF-8 bytes and learns frequent pairs from the first 64 KiB of your file. Set the BPE vocabulary target with <code>{'{"type":"bpe","vocabSize":512}'}</code> in the top-level <code>tokenizer</code> field. The corpus needs at least <code>seqLen + 2</code> tokens after encoding.</p>
+        <h3 className="text-sm font-medium">Choose layers</h3>
         <ul className="list-disc space-y-1 pl-5 text-sm text-white/80">
-          <li><span className="mono">attention</span> with <span className="mono">heads</span>: causal self-attention, mixes information across positions.</li>
-          <li><span className="mono">mlp</span> with <span className="mono">hidden</span>: a two-layer feed-forward net applied to each position.</li>
-          <li><span className="mono">conv</span> with <span className="mono">kernel</span>: a causal per-channel convolution over the previous <span className="mono">kernel</span> positions. A non-attention way to mix positions.</li>
+          <li><code>attention</code> lets each position attend to itself and earlier positions. Its <code>heads</code> count must divide <code>dModel</code> evenly.</li>
+          <li><code>mlp</code> applies two projections and a GELU activation at each position. Set <code>hidden</code> to the intermediate width.</li>
+          <li><code>conv</code> mixes each channel across a window ending at the current position. Set the window size with <code>kernel</code>.</li>
+          <li><code>dense</code> applies a learned affine projection. <code>gelu</code> applies a nonlinear activation. Like the three layers above, both use the residual formula <code>x + layer(LayerNorm(x))</code>.</li>
+          <li><code>nn.Linear</code> applies a standalone projection from <code>dModel</code> to <code>dModel</code>. Bias defaults to enabled. Use <code>{'{"type":"nn.Linear","bias":false}'}</code> for weights only.</li>
         </ul>
-        <p className="text-sm text-white/70">
-          Each layer is <span className="mono">x + layer(LayerNorm(x))</span> and keeps the width <span className="mono">dModel</span>. A standard Transformer is <span className="mono">attention</span> then <span className="mono">mlp</span>, repeated. Embeddings, a final LayerNorm and the output head are always added around your layers.
-        </p>
-        <p className="text-sm text-white/70">The example below is a 6-block Transformer. Use <span className="mono">{`{ "repeat": n, "layers": [...] }`}</span> to repeat a group.</p>
+        <p className="text-sm text-white/70">The app adds embeddings, a final LayerNorm, and an output head. This example repeats an attention layer and an MLP six times, forming 12 layers.</p>
         <pre className="mono overflow-x-auto rounded bg-black/40 p-3 text-xs">{EXAMPLE_MODEL_JSON}</pre>
-        <ul className="list-disc space-y-1 pl-5 text-xs text-white/60">
-          <li>dModel {range(LIMITS.dModel)} · seqLen {range(LIMITS.seqLen)} · heads {range(LIMITS.layers.attention.heads)} and dividing dModel · hidden {range(LIMITS.layers.mlp.hidden)} · kernel {range(LIMITS.layers.conv.kernel)}</li>
-          <li>Up to {MAX_LAYERS} layers after expanding repeats. There is no parameter limit: before training starts, every device checks that its share of the model fits on its GPU. steps 1–500 · lr and adamEps above 0 and at most 1.</li>
-          <li><span className="mono">training.parallelism</span>: <span className="mono">"data"</span> (every device trains the whole model on part of each step; fastest when the model fits on each device; microbatchSize {range(LIMITS.training.data.microbatchSize)}, microbatches {range(LIMITS.training.data.microbatches)}, at least one per device; optional <span className="mono">gradientPrecision</span> <span className="mono">"bf16"</span> (default, half the traffic) or <span className="mono">"f32"</span>, and <span className="mono">syncEvery</span> {range(LIMITS.training.data.syncEvery)} (default 1; above 1 averages weights every N steps instead of exchanging gradients every step)) or <span className="mono">"pipeline"</span> (layers split across devices; for models too big for one device; microbatchSize {range(LIMITS.training.pipeline.microbatchSize)}, microbatches {range(LIMITS.training.pipeline.microbatches)}).</li>
-          <li>With N devices the layers are split into N consecutive stages, so you need at least N layers.</li>
-          <li>The training text is sent to the coordinator and to every participant. Do not upload anything private.</li>
-          <li>Not supported yet: other layer types (for example recurrent layers), changing the width between layers, pretrained weights, or running your own code.</li>
-        </ul>
+        <h3 className="text-sm font-medium">Split the work</h3>
+        <p className="text-sm text-white/70"><strong>Data parallel.</strong> Each device holds the full model and trains on a share of each step. Set <code>microbatchSize</code> to {range(LIMITS.training.data.microbatchSize)} and <code>microbatches</code> to {range(LIMITS.training.data.microbatches)}, with at least one microbatch per device. By default, devices exchange bf16 gradients every step. Use <code>gradientPrecision</code> to select f32, or set <code>syncEvery</code> above 1 (up to {LIMITS.training.data.syncEvery[1]}) to train locally between weight averages.</p>
+        <p className="text-sm text-white/70"><strong>Pipeline.</strong> Devices take consecutive groups of layers, so you need at least one layer per device. Set <code>microbatchSize</code> to {range(LIMITS.training.pipeline.microbatchSize)} and <code>microbatches</code> to {range(LIMITS.training.pipeline.microbatches)}. This mode is the default when the JSON omits <code>training.parallelism</code>.</p>
+        <h3 className="text-sm font-medium">Model limits</h3>
+        <p className="text-sm text-white/70">Width {range(LIMITS.dModel)} · sequence length {range(LIMITS.seqLen)} · heads {range(LIMITS.layers.attention.heads)} · MLP hidden width {range(LIMITS.layers.mlp.hidden)} · convolution kernel {range(LIMITS.layers.conv.kernel)}.</p>
+        <p className="text-sm text-white/70">Use up to {MAX_LAYERS} layers after expanding repeats and {range(LIMITS.training.steps)} training steps. Learning rate and Adam epsilon must be positive and at most 1. Each device tests whether its share fits in GPU memory before training begins.</p>
         <div className="sticky -bottom-5 -mb-5 flex gap-2 bg-[#12151c] pb-5 pt-2">
           <CopyButton text={EXAMPLE_MODEL_JSON} label="Copy example" />
           <button className="btn" onClick={onClose} autoFocus>Close</button>

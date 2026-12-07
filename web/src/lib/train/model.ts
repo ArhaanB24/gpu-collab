@@ -7,7 +7,7 @@
  * checkpointing), so a stage only holds one small tensor per in-flight microbatch.
  */
 import { AdamHyper, Backend, Tensor } from "./backend";
-import { ModelConfig } from "./config";
+import { classifierOutputs, ModelConfig } from "./config";
 import { LayerCache, LayerContext, ParamDef, layerBackward, layerForward, layerParams } from "./layers";
 import { fnv1a, gaussianArray } from "./rng";
 
@@ -33,6 +33,14 @@ export const layerPrefix = (index: number) => `l${index}.`;
 export function paramShapes(c: ModelConfig, spec: StageSpec): Map<string, ParamDef> {
   const d = c.dModel;
   const out = new Map<string, ParamDef>();
+  if (c.hiddenWidths) {
+    const widths = [d, ...c.hiddenWidths, classifierOutputs(c)];
+    widths.slice(1).forEach((width, i) => {
+      out.set(`l${i}.linear.w`, { shape: [widths[i], width], kind: "w" });
+      out.set(`l${i}.linear.b`, { shape: [width], kind: "b" });
+    });
+    return out;
+  }
   if (isFirst(spec)) {
     out.set("tok_emb", { shape: [c.vocab, d], kind: "w" });
     out.set("pos_emb", { shape: [c.seqLen, d], kind: "w" });

@@ -4,7 +4,10 @@ Separate from room.py because it is a pure data contract shared with the web par
 (web/src/lib/train/runFile.ts): both read byte-identical copies of limits.json.
 """
 
+import math
+import hashlib
 import json
+from functools import cached_property
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -52,7 +55,23 @@ class ConvLayer(BaseModel, extra="forbid"):
         return _within(v, LIMITS["layers"]["conv"]["kernel"], "kernel")
 
 
-Layer = Annotated[AttentionLayer | MlpLayer | ConvLayer, Field(discriminator="type")]
+class DenseLayer(BaseModel, extra="forbid"):
+    type: Literal["dense"]
+
+
+class LinearLayer(BaseModel, extra="forbid"):
+    type: Literal["nn.Linear"]
+    bias: bool = True
+
+
+class GeluLayer(BaseModel, extra="forbid"):
+    type: Literal["gelu"]
+
+
+Layer = Annotated[
+    AttentionLayer | MlpLayer | ConvLayer | DenseLayer | GeluLayer | LinearLayer,
+    Field(discriminator="type"),
+]
 
 
 def layer_param_count(d: int, layer: Layer) -> int:
@@ -61,6 +80,12 @@ def layer_param_count(d: int, layer: Layer) -> int:
         return norm + d * 3 * d + 3 * d + d * d + d
     if isinstance(layer, MlpLayer):
         return norm + d * layer.hidden + layer.hidden + layer.hidden * d + d
+    if isinstance(layer, LinearLayer):
+        return d * d + (d if layer.bias else 0)
+    if isinstance(layer, DenseLayer):
+        return norm + d * d + d
+    if isinstance(layer, GeluLayer):
+        return norm
     return norm + d * layer.kernel + d
 
 
@@ -69,11 +94,51 @@ class ModelCfg(BaseModel):
     dModel: int
     seqLen: int
     initStd: float = Field(gt=0, le=1)
-    layers: list[Layer] = Field(min_length=1)
+    layers: list[Layer]
+    hiddenWidths: list[int] | None = None
+    activations: (
+        list[
+            Literal[
+                "relu",
+                "sigmoid",
+                "tanh",
+                "leaky_relu",
+                "elu",
+                "gelu",
+                "silu",
+                "softplus",
+                "linear",
+                "softmax",
+            ]
+        ]
+        | None
+    ) = None
+    outputActivation: Literal["sigmoid", "softmax"] | None = None
 
     @model_validator(mode="after")
     def check_shape(self) -> "ModelCfg":
         _within(self.vocab, LIMITS["vocab"], "vocab")
+        if self.hiddenWidths is not None:
+            if self.activations is not None and len(self.activations) != len(
+                self.hiddenWidths
+            ):
+                raise ValueError("one activation is required per hidden layer")
+            if self.outputActivation == "sigmoid" and self.vocab != 2:
+                raise ValueError("sigmoid output requires two classes")
+            _within(self.dModel, [1, 8192], "inputs")
+            if (
+                self.seqLen != 1
+                or self.layers
+                or len(self.hiddenWidths) >= LIMITS["maxLayers"]
+            ):
+                raise ValueError("invalid classifier architecture")
+            for width in self.hiddenWidths:
+                _within(width, [1, 32768], "hidden width")
+            return self
+        if self.activations is not None or self.outputActivation is not None:
+            raise ValueError("classifier activations require a classification model")
+        if not self.layers:
+            raise ValueError("model needs at least 1 layer")
         _within(self.dModel, LIMITS["dModel"], "dModel")
         _within(self.seqLen, LIMITS["seqLen"], "seqLen")
         if len(self.layers) > LIMITS["maxLayers"]:
@@ -88,20 +153,53 @@ class ModelCfg(BaseModel):
     @property
     def param_count(self) -> int:
         d = self.dModel
+        if self.hiddenWidths is not None:
+            widths = [
+                d,
+                *self.hiddenWidths,
+                1 if self.outputActivation == "sigmoid" else self.vocab,
+            ]
+            return sum((a + 1) * b for a, b in zip(widths, widths[1:]))
         fixed = (self.vocab + self.seqLen) * d + 2 * d + d * self.vocab
         return fixed + sum(layer_param_count(d, layer) for layer in self.layers)
 
     @property
     def tensor_count(self) -> int:
         """Parameter tensors, i.e. entries in a data-mode weight checksum."""
-        per_layer = {AttentionLayer: 6, MlpLayer: 6, ConvLayer: 4}
-        return 5 + sum(per_layer[type(layer)] for layer in self.layers)
+        if self.hiddenWidths is not None:
+            return 2 * (len(self.hiddenWidths) + 1)
+        per_layer = {
+            AttentionLayer: 6,
+            MlpLayer: 6,
+            ConvLayer: 4,
+            DenseLayer: 4,
+            LinearLayer: 2,
+            GeluLayer: 2,
+        }
+        return 5 + sum(
+            1
+            if isinstance(layer, LinearLayer) and not layer.bias
+            else per_layer[type(layer)]
+            for layer in self.layers
+        )
 
 
-MAX_CORPUS_CHARS = LIMITS["maxCorpusChars"]
+class ByteBpe(BaseModel, extra="forbid"):
+    type: Literal["bpe"]
+    merges: list[tuple[int, int]] = Field(max_length=256)
+
+    @model_validator(mode="after")
+    def check_merges(self) -> "ByteBpe":
+        if len(set(self.merges)) != len(self.merges):
+            raise ValueError("duplicate BPE merge")
+        for i, pair in enumerate(self.merges):
+            if any(token < 0 or token >= 256 + i for token in pair):
+                raise ValueError("invalid BPE merge reference")
+        return self
 
 
 class RunCfg(BaseModel):
+    tokenizer: ByteBpe | None = None
     parallelism: Literal["pipeline", "data"] = "pipeline"
     model: ModelCfg
     microbatchSize: int
@@ -113,7 +211,11 @@ class RunCfg(BaseModel):
     # Data mode only. bf16 halves gradient traffic; syncEvery > 1 averages weights every N steps.
     gradientPrecision: Literal["bf16", "f32"] = "bf16"
     syncEvery: int = 1
-    corpus: str = Field(max_length=MAX_CORPUS_CHARS)
+    corpus: str
+
+    @cached_property
+    def corpus_digest(self) -> str:
+        return hashlib.sha256(self.corpus.encode()).hexdigest()[:12]
 
     @model_validator(mode="after")
     def check_training(self) -> "RunCfg":
@@ -136,7 +238,32 @@ class RunCfg(BaseModel):
     @model_validator(mode="after")
     def corpus_matches_model(self) -> "RunCfg":
         # vocab is derived from the text on every device; a mismatch would train on wrong shapes.
-        if len(set(self.corpus)) != self.model.vocab:
+        if self.model.hiddenWidths is not None:
+            if self.parallelism != "data" or self.tokenizer or not self.corpus.strip():
+                raise ValueError(
+                    "classification requires numeric CSV and data parallelism"
+                )
+            for i, row in enumerate(self.corpus.strip().splitlines(), 1):
+                values = row.split(",")
+                if len(values) != self.model.dModel + 1:
+                    raise ValueError(f"wrong column count on CSV row {i}")
+                numbers = [float(v) for v in values]
+                if not all(
+                    math.isfinite(v) and abs(v) <= 3.4028235e38 for v in numbers
+                ):
+                    raise ValueError(f"invalid numeric value on CSV row {i}")
+                if (
+                    not numbers[-1].is_integer()
+                    or not 0 <= numbers[-1] < self.model.vocab
+                ):
+                    raise ValueError(f"invalid class ID on CSV row {i}")
+            return self
+        if self.tokenizer:
+            if self.model.vocab != 256 + len(self.tokenizer.merges) or any(
+                ord(token) >= self.model.vocab for token in self.corpus
+            ):
+                raise ValueError("invalid encoded BPE corpus or vocabulary size")
+        elif len(set(self.corpus)) != self.model.vocab:
             raise ValueError(
                 "model.vocab must equal the number of distinct characters in the corpus"
             )

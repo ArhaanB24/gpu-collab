@@ -52,7 +52,7 @@ cd web && cp .env.example .env.local && npm run dev          # terminal 2: web a
 1. Open http://localhost:3000 and click **Create room as host**, then **Enable my GPU**.
 2. Open the join link in a second browser profile. Each participant needs its own browser storage, so a
    second tab in the same profile won't work. Click **Join room** and **Enable my GPU** there too.
-3. As host, upload a `model.json` and a plain-text training file (see [Defining a model](#defining-a-model)),
+3. As host, choose a model preset, paste JSON, or upload a `model.json`. Add a plain-text training file (see [Defining a model](#defining-a-model)),
    choose a mode, and click **Start training**.
 
 There is no built-in model or dataset; you bring both.
@@ -84,7 +84,34 @@ your local network.
 If a computer says WebGPU is not available, the Chrome flag did not apply. Check the address and that
 Chrome was relaunched. If macOS asks whether to accept incoming connections, allow it.
 
+## Train a feed-forward classifier
+
+Select **Feed-forward classifier** in the model editor. Supply a headerless numeric CSV,
+one labeled example per line. Supply your chosen, preprocessed features in a consistent order,
+followed by an integer class ID starting at zero. Keep your own class mapping and held-out rows.
+The app uses feature values as supplied. For example, two features and two classes could use:
+
+```csv
+-0.83,0.12,0
+1.20,-0.30,1
+```
+
+In the classifier JSON, set `model.inputs` to the number of feature columns, `model.hidden`
+to the hidden layer widths (for example `[256, 128]`), and `model.classes` to the number of classes.
+Each hidden layer applies an affine projection and its selected activation. ReLU is the default.
+Set `model.activations` to one name for all hidden layers or an array such as
+`["tanh", "sigmoid"]` for two different layers. The available choices are `relu`, `leaky_relu`
+(slope 0.01), `elu`, `gelu`, `silu` (Swish), `softplus`, `sigmoid`, `tanh`, `linear`, and `softmax`.
+Adam trains the model from logits. The default output uses categorical cross-entropy; setting
+`model.outputActivation` to `"sigmoid"` with two classes uses one output and binary cross-entropy. An empty hidden list trains a linear
+classifier. Devices split examples using data parallelism, with microbatch size measured in rows.
+The safetensors export stores the architecture plus weights in [input, output] order and biases.
+At inference, apply the exported output activation to the logits. A single sigmoid gives the probability of class 1.
+
 ## Defining a model
+
+The room editor keeps the JSON and model controls in sync. Start with a preset or import your own
+configuration, adjust settings or layers, and copy the resulting JSON to reuse it in another room.
 
 The host uploads two files. Both are read as data; nothing is executed.
 
@@ -113,7 +140,9 @@ The host uploads two files. Both are read as data; nothing is executed.
 }
 ```
 
-- **Layer types:** `attention` (`heads`), `mlp` (`hidden`), `conv` (`kernel`). Use
+- **Tokenization:** Character tokenization is the default. Select BPE in the editor or add a top-level `"tokenizer": {"type":"bpe","vocabSize":512}`. Byte-level BPE starts with the 256 UTF-8 bytes and learns frequent pairs from the first 64 KiB, up to the requested vocabulary size (256–512). Encoding uses 1024-byte blocks. The weights store the ordered merges, with merge i assigned token ID 256+i. Sequence length counts encoded tokens.
+- **Linear projection:** `{"type":"nn.Linear","bias":false}` applies a standalone width-preserving matrix multiplication. Bias defaults to true. Exported `linear.w` tensors use [input, output] layout; transpose when loading into PyTorch.
+- **Layer types:** `dense` (width-preserving affine projection), `gelu` (activation), `attention` (`heads`), `mlp` (`hidden`), `conv` (`kernel`). Use
   `{ "repeat": n, "layers": [...] }` to repeat a group.
 - **Data-mode exchange options** (optional; the lobby also has controls for them):
   - `gradientPrecision`: `"bf16"` (default) sends 16-bit gradients, half the data, with results that
@@ -125,7 +154,7 @@ The host uploads two files. Both are read as data; nothing is executed.
 - **Limits** are in [`web/src/lib/train/limits.json`](web/src/lib/train/limits.json); the server enforces
   the same file. There is no parameter limit. Before a run starts, every device trains one microbatch to
   check that its share fits on its GPU, and the run reports clearly if it doesn't.
-- **Training text:** UTF-8, up to 100,000 characters. Each distinct character becomes one token (a
+- **Training text:** UTF-8 TXT or CSV, with no application character-count cap. CSV is trained as text, including headers, delimiters, and quoted fields. Each participating browser and the coordinator must fit the corpus in memory. Each distinct character becomes one token (a
   character-level language model).
 
 Not supported yet: other layer types (such as recurrent layers), different widths between layers,
@@ -226,6 +255,13 @@ includes the model definition and the character vocabulary, which you need to ma
 
 ## Deploying
 
+The deployed UI uses the configured coordinator automatically. Benchmarks, sweeps, trace views,
+device log exports, and telemetry controls are available only when opening the local development
+app through the configured ngrok hostname. Set `DEV_TUNNEL_HOST` in `web/.env.local` if your hostname
+differs from the current default. Point the tunnel at the Next.js dev server on port 3000. Next.js
+proxies coordinator requests to port 8000. If the coordinator has an origin allowlist, include
+the tunnel's full HTTPS origin.
+
 **Web app (any static-capable Next.js host, for example Vercel):**
 - Set the root directory to `web`.
 - Set `NEXT_PUBLIC_API_URL=https://<coordinator-host>`. It must be `https`: a page served over https
@@ -276,8 +312,10 @@ Please report security issues privately to the maintainers rather than in a publ
 make install   # server (uv) and web (npm) dependencies
 make test      # server tests, web tests, and a GPU check (skipped without WebGPU)
 make lint      # ruff, and the TypeScript compiler
-make smoke N=2 SCENARIO=data   # drives real Chrome windows; also: data-relay, data-disconnect, big, disconnect, sweep
+make smoke N=2 SCENARIO=data   # drives real Chromium browsers; also: data-disconnect, big, disconnect
 ```
+
+Use `WEB=https://<ngrok-host>` for the diagnostic-only `data-relay` and `sweep` smoke scenarios.
 
 | Path | What lives there |
 |---|---|

@@ -53,6 +53,9 @@ export function layerParams(d: number, spec: LayerSpec): Record<string, ParamDef
         "fc2.w": { shape: [spec.hidden, d], kind: "proj" },
         "fc2.b": { shape: [d], kind: "b" },
       };
+    case "nn.Linear": return { "linear.w": { shape: [d, d], kind: "w" }, ...(spec.bias === false ? {} : { "linear.b": { shape: [d], kind: "b" as const } }) };
+    case "gelu": return norm(d);
+    case "dense": return { ...norm(d), "dense.w": { shape: [d, d], kind: "proj" }, "dense.b": { shape: [d], kind: "b" } };
     case "conv":
       return {
         ...norm(d),
@@ -80,6 +83,10 @@ function layerNormBackward(c: LayerContext, p: string, cache: LayerCache, dBranc
 
 export function layerForward(c: LayerContext, p: string, spec: LayerSpec, x: Tensor): LayerCache {
   const { be, B, T } = c;
+  if (spec.type === "nn.Linear") {
+    const output = be.matmul(x, c.param(p + "linear.w"));
+    return { xIn: x, out: spec.bias === false ? output : be.addBiasInPlace(output, c.param(p + "linear.b")) };
+  }
   const { y, cache } = layerNormForward(c, p, x);
   switch (spec.type) {
     case "attention": {
@@ -94,6 +101,11 @@ export function layerForward(c: LayerContext, p: string, spec: LayerSpec, x: Ten
       const f = be.addBiasInPlace(be.matmul(gelu, c.param(p + "fc2.w")), c.param(p + "fc2.b"));
       return { ...cache, h, gelu, out: be.addInPlace(f, x) };
     }
+    case "dense": {
+      const out = be.addBiasInPlace(be.matmul(y, c.param(p + "dense.w")), c.param(p + "dense.b"));
+      return { ...cache, out: be.addInPlace(out, x) };
+    }
+    case "gelu": return { ...cache, out: be.addInPlace(be.gelu(y), x) };
     case "conv": {
       const conv = be.addBiasInPlace(be.causalConv(y, c.param(p + "conv.w"), B, T), c.param(p + "conv.b"));
       return { ...cache, out: be.addInPlace(conv, x) };
@@ -124,6 +136,17 @@ export function layerBackward(c: LayerContext, p: string, spec: LayerSpec, cache
       be.colSumAccumulate(dH, c.grad(p + "fc1.b"));
       return layerNormBackward(c, p, cache, be.matmul(dH, c.param(p + "fc1.w"), { transB: true }), dOut);
     }
+    case "nn.Linear": {
+      be.matmul(cache.xIn, dOut, { transA: true, accumulateInto: c.grad(p + "linear.w") });
+      if (spec.bias !== false) be.colSumAccumulate(dOut, c.grad(p + "linear.b"));
+      return be.matmul(dOut, c.param(p + "linear.w"), { transB: true });
+    }
+    case "dense": {
+      be.matmul(cache.lnY, dOut, { transA: true, accumulateInto: c.grad(p + "dense.w") });
+      be.colSumAccumulate(dOut, c.grad(p + "dense.b"));
+      return layerNormBackward(c, p, cache, be.matmul(dOut, c.param(p + "dense.w"), { transB: true }), dOut);
+    }
+    case "gelu": return layerNormBackward(c, p, cache, be.geluBackward(dOut, cache.lnY), dOut);
     case "conv": {
       be.colSumAccumulate(dOut, c.grad(p + "conv.b"));
       const dY = be.causalConvBackward(dOut, cache.lnY, c.param(p + "conv.w"), c.grad(p + "conv.w"), B, T);

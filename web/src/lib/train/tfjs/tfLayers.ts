@@ -5,7 +5,7 @@
  * engine only deals with variables, gradients and the optimizer.
  */
 import * as tf from "@tensorflow/tfjs";
-import { LayerSpec, ModelConfig } from "../config";
+import { Activation, LayerSpec, ModelConfig } from "../config";
 import { StageSpec, isFirst, isLast, layerPrefix } from "../model";
 
 const LN_EPS = 1e-5;
@@ -74,23 +74,54 @@ function causalConv(y: tf.Tensor2D, p: string, kernel: number, c: NetContext): t
   return tf.add(tf.reshape(acc, [B * T, D]), c.param(p + "conv.b")) as tf.Tensor2D;
 }
 
-function branch(y: tf.Tensor2D, p: string, layer: LayerSpec, c: NetContext): tf.Tensor2D {
+export function activate(x: tf.Tensor2D, activation: Activation): tf.Tensor2D {
+  switch (activation) {
+    case "relu": return tf.relu(x);
+    case "sigmoid": return tf.sigmoid(x);
+    case "tanh": return tf.tanh(x);
+    case "leaky_relu": return tf.leakyRelu(x, 0.01);
+    case "elu": return tf.elu(x);
+    case "gelu": return gelu(x) as tf.Tensor2D;
+    case "silu": return tf.mul(x, tf.sigmoid(x));
+    case "softplus": return tf.softplus(x);
+    case "linear": return x;
+    case "softmax": return tf.softmax(x);
+  }
+}
+
+function branch(y: tf.Tensor2D, p: string, layer: Exclude<LayerSpec, { type: "nn.Linear" }>, c: NetContext): tf.Tensor2D {
   switch (layer.type) {
     case "attention": return attention(y, p, layer.heads, c);
     case "mlp": return dense(gelu(dense(y, c.param(p + "fc1.w"), c.param(p + "fc1.b"))) as tf.Tensor2D, c.param(p + "fc2.w"), c.param(p + "fc2.b"));
+    case "dense": return dense(y, c.param(p + "dense.w"), c.param(p + "dense.b"));
+    case "gelu": return gelu(y) as tf.Tensor2D;
     case "conv": return causalConv(y, p, layer.kernel, c);
   }
 }
 
 /** Embedding (first stage) plus this stage's residual layers; returns the [B*T, D] activation. */
 export function stageHidden(input: tf.Tensor, c: NetContext): tf.Tensor2D {
+  if (c.cfg.hiddenWidths) {
+    let x = input as tf.Tensor2D;
+    for (let i = 0; i <= c.cfg.hiddenWidths.length; i++) {
+      x = dense(x, c.param(`l${i}.linear.w`), c.param(`l${i}.linear.b`));
+      if (i < c.cfg.hiddenWidths.length) x = activate(x, c.cfg.activations?.[i] ?? "relu");
+    }
+    return x;
+  }
   let x = isFirst(c.spec)
     ? (tf.add(tf.gather(c.param("tok_emb"), input), tf.gather(c.param("pos_emb"), c.posIds)) as tf.Tensor2D)
     : (input as tf.Tensor2D);
   for (let i = c.spec.blockStart; i < c.spec.blockEnd; i++) {
     const p = layerPrefix(i);
+    const layer = c.cfg.layers[i];
+    if (layer.type === "nn.Linear") {
+      x = tf.matMul(x, c.param(p + "linear.w") as tf.Tensor2D);
+      if (layer.bias !== false) x = tf.add(x, c.param(p + "linear.b")) as tf.Tensor2D;
+      continue;
+    }
     const y = layerNorm(x, c.param(p + "ln.g"), c.param(p + "ln.b"));
-    x = tf.add(x, branch(y, p, c.cfg.layers[i], c)) as tf.Tensor2D;
+    x = tf.add(x, branch(y, p, layer, c)) as tf.Tensor2D;
   }
   return x;
 }
@@ -98,7 +129,11 @@ export function stageHidden(input: tf.Tensor, c: NetContext): tf.Tensor2D {
 /** Last stage: final LayerNorm, head and the summed (unscaled) softmax cross-entropy. */
 export function lossSum(x: tf.Tensor2D, targets: tf.Tensor1D, c: NetContext): tf.Scalar {
   if (!isLast(c.spec)) throw new Error("lossSum called on a stage without the head");
-  const logits = tf.matMul(layerNorm(x, c.param("lnf.g"), c.param("lnf.b")), c.param("head.w") as tf.Tensor2D);
+  const logits = c.cfg.hiddenWidths ? x : tf.matMul(layerNorm(x, c.param("lnf.g"), c.param("lnf.b")), c.param("head.w") as tf.Tensor2D);
+  if (c.cfg.outputActivation === "sigmoid") {
+    const sign = tf.sub(1, tf.mul(2, targets.toFloat()));
+    return tf.sum(tf.softplus(tf.mul(logits.reshape([-1]), sign)));
+  }
   const picked = tf.sum(tf.mul(logits, tf.oneHot(targets, c.cfg.vocab)), 1);
   return tf.sum(tf.sub(tf.logSumExp(logits, 1), picked));
 }

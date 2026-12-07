@@ -9,7 +9,6 @@ and names the failing stage. Assignments never change inside a run; a fresh run 
 """
 
 import asyncio
-import hashlib
 import hmac
 import secrets
 import time
@@ -179,7 +178,8 @@ class Room(RunsMixin, RelayMixin, DataModeMixin):
             "microbatches": config.microbatches,
             "microbatchSize": config.microbatchSize,
             "corpusChars": len(config.corpus),
-            "corpusSha256": hashlib.sha256(config.corpus.encode()).hexdigest()[:12],
+            "tokenization": "bpe" if config.tokenizer else "character",
+            "corpusSha256": config.corpus_digest,
         }
 
     def _run_summary(self) -> dict | None:

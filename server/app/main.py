@@ -5,6 +5,7 @@ Secrets travel in the first WebSocket message, never in the URL, so they stay ou
 """
 
 import asyncio
+import io
 import json
 import os
 
@@ -14,7 +15,7 @@ from fastapi.responses import PlainTextResponse
 
 from app.room import AuthError, Participant, Room, RoomFullError, RoomRegistry
 
-# Large enough for a 100k-character corpus (4 bytes/char in UTF-8) plus the rest of the config.
+# Control frames stay bounded. Hosts send large corpora in ordered chunks.
 MAX_JSON_BYTES = 1024 * 1024
 HELLO_TIMEOUT_S = 10.0
 # WebSocket handshakes bypass CORS, so the Origin header is checked explicitly.
@@ -117,7 +118,9 @@ async def _handshake(ws: WebSocket, room: Room) -> Participant | None:
                 {"t": "error", "code": "bad_secret", "message": "wrong room secret"}
             )
         )
-    except (TimeoutError, ValueError, WebSocketDisconnect):
+    except WebSocketDisconnect:
+        return None
+    except (TimeoutError, ValueError):
         await ws.send_text(
             json.dumps({"t": "error", "code": "bad_hello", "message": "invalid hello"})
         )
@@ -147,6 +150,7 @@ async def ws_endpoint(ws: WebSocket, room_id: str) -> None:
     p.send_json(room.snapshot())
     if p.is_host:
         p.send_json({"t": "log", "events": room.log.tail(1000)})
+    uploaded_corpus = io.StringIO()
     reason = "closed"
     try:
         while True:
@@ -172,8 +176,23 @@ async def ws_endpoint(ws: WebSocket, room_id: str) -> None:
                         {"t": "error", "code": "bad_json", "message": "invalid JSON"}
                     )
                     continue
-                if isinstance(payload, dict):
-                    room.handle_json(p, payload)
+                if not isinstance(payload, dict):
+                    continue
+                if p.is_host and payload.get("t") == "corpus_chunk":
+                    chunk = payload.get("text")
+                    if isinstance(chunk, str):
+                        if payload.get("first") is True:
+                            uploaded_corpus = io.StringIO()
+                        uploaded_corpus.write(chunk)
+                    continue
+                if (
+                    p.is_host
+                    and payload.get("uploadedCorpus") is True
+                    and payload.get("t") in ("set_config", "start", "sweep")
+                    and isinstance(payload.get("config"), dict)
+                ):
+                    payload["config"]["corpus"] = uploaded_corpus.getvalue()
+                room.handle_json(p, payload)
     except WebSocketDisconnect:
         pass
     except Exception as exc:

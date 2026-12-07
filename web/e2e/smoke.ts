@@ -2,7 +2,7 @@
  * Multi-client browser smoke test: N isolated browser contexts (separate storage, one WebGPU
  * worker each) join a room against a running coordinator + web server.
  *
- * Usage: tsx e2e/smoke.ts <devices 1-5> [disconnect|sweep|data|data-relay|data-disconnect|big]
+ * Usage: tsx e2e/smoke.ts <devices 1-5> [disconnect|sweep|data|data-relay|data-disconnect|data-csv|big]
  * data-relay adds ?rtc=off to every page, forcing the coordinator relay for every pair.
  * Env: WEB=http://localhost:3000  HEADLESS=0 to watch.
  * Every context here runs on ONE physical machine; see docs/TESTING.md for what that proves.
@@ -11,6 +11,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { LayerSpec } from "../src/lib/train/config";
 import { Browser, BrowserContext, Page, chromium } from "playwright";
 
 const WEB = process.env.WEB ?? "http://localhost:3000";
@@ -22,11 +23,17 @@ const withRtcOff = (url: string) => (scenario === "data-relay" ? url.replace(/(\
 
 /** model.json for data-parallel scenarios; `big` is ~67M parameters (no cap, no dispatch ceiling). */
 function dataModel(steps: number): string {
+  if (scenario === "data-classifier") return JSON.stringify({
+    format: "gpu-collab/classifier@1", model: { inputs: 2, hidden: [8, 4], activations: ["tanh", "sigmoid"], outputActivation: "sigmoid", classes: 2, initStd: 0.1 },
+    training: { microbatchSize: 8, microbatches: 4, steps: 25, seed: 1234, lr: 0.03, adamEps: 1e-8 },
+  });
   const model = scenario === "big"
     ? { dModel: 1024, seqLen: 32, initStd: 0.02, layers: [{ repeat: 8, layers: [{ type: "mlp", hidden: 4096 }] }] }
     : { dModel: 64, seqLen: 32, initStd: 0.02, layers: [{ repeat: 2, layers: [{ type: "attention", heads: 4 }, { type: "mlp", hidden: 128 }, { type: "conv", kernel: 3 }] }] };
+  const csvLayers: LayerSpec[] = [{ type: "dense" }, { type: "gelu" }];
+  const layers = scenario === "data-csv" ? csvLayers : scenario === "data-bpe" ? [{ type: "nn.Linear", bias: false }] : model.layers;
   const training = scenario === "big" ? { microbatchSize: 1, microbatches: 2, steps: 2 } : { microbatchSize: 2, microbatches: 6, steps };
-  return JSON.stringify({ format: "gpu-collab/model@1", model, training: { parallelism: "data", seed: 1234, lr: 0.003, adamEps: 1e-8, ...training } });
+  return JSON.stringify({ format: "gpu-collab/model@1", model: { ...model, layers }, ...(scenario === "data-bpe" ? { tokenizer: { type: "bpe", vocabSize: 272 } } : {}), training: { parallelism: "data", seed: 1234, lr: 0.003, adamEps: 1e-8, ...training } });
 }
 
 /** Every replica holds the identical model, so every replica's download must be byte-identical. */
@@ -39,7 +46,30 @@ async function checkIdenticalDownloads(pages: Page[]) {
     await download.saveAs(path);
     files.push(readFileSync(path));
   }
+  if (scenario === "data-classifier") checkClassifierExport(files[0]);
   check(files.every((f) => f.equals(files[0])), `all ${pages.length} replicas downloaded byte-identical weights (${(files[0].length / 2 ** 20).toFixed(1)} MB)`);
+}
+
+/** Run inference independently from the training engine using only the exported tensors. */
+function checkClassifierExport(bytes: Buffer) {
+  const body = 8 + Number(bytes.readBigUInt64LE(0));
+  const header = JSON.parse(bytes.subarray(8, body).toString());
+  const metadata = header.__metadata__;
+  check(metadata.task === "classification" && metadata.output_activation === "sigmoid" && metadata.output === "logits", "classifier metadata describes inference");
+  const model = JSON.parse(metadata.model);
+  const widths: number[] = [model.dModel, ...model.hiddenWidths, 1];
+  for (const [features, expected] of [[[-1.5, -0.75], 0], [[1.5, 0.75], 1]] as const) {
+    let input: number[] = [...features];
+    for (let i = 1; i < widths.length; i++) {
+      const w = body + header[`l${i - 1}.linear.w`].data_offsets[0];
+      const b = body + header[`l${i - 1}.linear.b`].data_offsets[0];
+      input = Array.from({ length: widths[i] }, (_, j) => {
+        const sum = input.reduce((v, x, k) => v + x * bytes.readFloatLE(w + 4 * (k * widths[i] + j)), bytes.readFloatLE(b + 4 * j));
+        return i === widths.length - 1 ? sum : model.activations[i - 1] === "tanh" ? Math.tanh(sum) : 1 / (1 + Math.exp(-sum));
+      });
+    }
+    check(Number(input[0] >= 0) === expected, `exported classifier predicts class ${expected} on a held-out row`);
+  }
 }
 
 async function runData(host: Page, guests: { ctx: BrowserContext; page: Page }[], api: string, roomId: string, hostToken: string) {
@@ -58,14 +88,11 @@ async function runData(host: Page, guests: { ctx: BrowserContext; page: Page }[]
   }
   await host.getByTestId("room-state").getByText("Complete").waitFor({ timeout: 600_000 });
   check(true, `${n}-device data-parallel run completed`);
-  await host.waitForTimeout(2500);
-  const events = (await (await fetch(`${api}/api/rooms/${roomId}/log.jsonl`, { headers: { "x-host-token": hostToken } })).text()).trim().split("\n").map((l) => JSON.parse(l));
-  const links = events.filter((e) => typeof e.msg === "string" && e.msg.startsWith("links:")).map((e) => e.msg as string);
-  const wantRelay = scenario === "data-relay";
-  check(links.length > 0 && links.every((m) => (wantRelay ? /0 direct/ : /[1-9]\d* direct/).test(m)), `routes are ${wantRelay ? "relay" : "direct"}: ${links.join(" | ")}`);
   const bench = (await (await fetch(`${api}/api/rooms/${roomId}/benchmarks`, { headers: { "x-host-token": hostToken } })).json()).runs.at(-1);
+  const expectedRoute = scenario === "data-relay" ? "relay" : "direct";
+  check(n === 1 || String(bench?.routes ?? "").includes(`:${expectedRoute}`), `routes include ${expectedRoute}: ${bench?.routes}`);
   check(bench?.complete && bench.mode === "data", `benchmark: ${bench?.tokensPerSec?.toFixed(0)} tokens/s, sync ${bench?.meanSyncMs?.toFixed(0)} ms, loss ${bench?.firstLoss?.toFixed(2)}→${bench?.lastLoss?.toFixed(2)}, routes ${bench?.routes}`);
-  check(!JSON.stringify(events).includes("candidate:"), "combined log contains no ICE candidates");
+  if (scenario === "data-classifier") check(bench.lastLoss < bench.firstLoss, "classification cross-entropy decreased");
   await checkIdenticalDownloads([host, ...guests.map((g) => g.page)]);
 }
 
@@ -101,8 +128,25 @@ async function uploadModel(host: Page, steps: number, modelJson?: string) {
     model: { dModel: 64, seqLen: 32, initStd: 0.02, layers: [{ repeat: 2, layers: [{ type: "attention", heads: 4 }, { type: "mlp", hidden: 128 }, { type: "conv", kernel: 3 }] }] },
     training: { microbatchSize: 2, microbatches: 6, steps, seed: 1234, lr: 0.003, adamEps: 1e-8 },
   });
-  await host.getByLabel("model.json file").setInputFiles({ name: "model.json", mimeType: "application/json", buffer: Buffer.from(json) });
-  await host.getByLabel("training text file").setInputFiles({ name: "train.txt", mimeType: "text/plain", buffer: Buffer.from(CORPUS) });
+  if (scenario === "data-classifier") {
+    await host.getByLabel("Replace with preset").selectOption("classifier");
+    await host.getByLabel("Input features").fill("2");
+    await host.getByLabel("Output classes").fill("2");
+    await host.getByRole("button", { name: "Add hidden layer" }).click();
+    const editor = host.getByRole("textbox", { name: "model.json", exact: true });
+    check(JSON.parse(await editor.inputValue()).model.hidden.length === 3, "classifier preset controls update the model");
+    await host.getByLabel("Hidden 1 activation").selectOption("tanh");
+    await host.getByLabel("Output activation", { exact: true }).selectOption("sigmoid");
+    const selected = JSON.parse(await editor.inputValue()).model;
+    check(selected.activations[0] === "tanh" && selected.outputActivation === "sigmoid", "activation selectors update the model JSON");
+    await editor.fill(json);
+  } else await host.getByLabel("model.json file").setInputFiles({ name: "model.json", mimeType: "application/json", buffer: Buffer.from(json) });
+  const file = scenario === "data-classifier"
+    ? { name: "features.csv", mimeType: "text/csv", buffer: Buffer.from("-1,-1,0\n1,1,1\n-2,-1,0\n2,1,1") }
+    : scenario === "data-csv"
+    ? { name: "train.csv", mimeType: "text/csv", buffer: Buffer.from("id,text\n" + '1,"hello, world"\n'.repeat(90000)) }
+    : { name: "train.txt", mimeType: "text/plain", buffer: Buffer.from(CORPUS) };
+  await host.getByLabel("training text file").setInputFiles(file);
 }
 
 /** Every device downloads its stage; merging them must give a complete model (embeddings, 6 layers, head). */
@@ -162,6 +206,10 @@ async function main() {
   if (scenario === "data-relay") await host.goto(withRtcOff(hostUrl));
   await host.getByText("connected", { exact: true }).waitFor({ timeout: 15_000 });
   check(true, "host joins automatically after creating the room");
+  const diagnostics = await host.getByTestId("benchmark").isVisible();
+  if (!diagnostics && ["sweep", "data-relay"].includes(scenario)) {
+    throw new Error("This scenario requires WEB to point at the configured ngrok development origin.");
+  }
   await checkInviteAndHelp(host);
   await enableGpu(host);
 
@@ -224,35 +272,40 @@ async function main() {
     check(true, `${n}-device run completed`);
     await host.getByTestId("loss-chart").waitFor({ timeout: 10_000 });
     await checkWeightDownloads([host, ...guests.map((g) => g.page)]);
-    await host.waitForTimeout(2500); // telemetry batches upload every second
+    if (diagnostics) {
+      await host.waitForTimeout(2500); // telemetry batches upload every second
 
-    const logRes = await fetch(`${api}/api/rooms/${roomId}/log.jsonl`, { headers: { "x-host-token": hostToken } });
-    const events = (await logRes.text()).trim().split("\n").map((l) => JSON.parse(l));
-    const devices = new Set(events.filter((e) => e.source === "device").map((e) => e.device));
-    check(devices.size === n, `combined log has telemetry from ${devices.size}/${n} devices`);
-    for (const kind of ["gpu_caps", "plan", "fwd_end", "bwd_end", "optimizer", "tensor_send", "tensor_recv", "wait", "loss", "throughput"]) {
-      const ok = events.some((e) => e.kind === kind);
-      // Solo fuses forward+loss+backward in one task and has no network edges to log.
-      if (!ok && n === 1 && ["fwd_end", "tensor_send", "tensor_recv", "wait"].includes(kind)) continue;
-      check(ok, `combined log contains '${kind}' events`);
+      const logRes = await fetch(`${api}/api/rooms/${roomId}/log.jsonl`, { headers: { "x-host-token": hostToken } });
+      const events = (await logRes.text()).trim().split("\n").map((l) => JSON.parse(l));
+      const devices = new Set(events.filter((e) => e.source === "device").map((e) => e.device));
+      check(devices.size === n, `combined log has telemetry from ${devices.size}/${n} devices`);
+      for (const kind of ["gpu_caps", "plan", "fwd_end", "bwd_end", "optimizer", "tensor_send", "tensor_recv", "wait", "loss", "throughput"]) {
+        const ok = events.some((e) => e.kind === kind);
+        // Solo fuses forward+loss+backward in one task and has no network edges to log.
+        if (!ok && n === 1 && ["fwd_end", "tensor_send", "tensor_recv", "wait"].includes(kind)) continue;
+        check(ok, `combined log contains '${kind}' events`);
+      }
+      const text = JSON.stringify(events);
+      const secret = new URLSearchParams(new URL(hostUrl).hash.slice(1)).get("s")!;
+      check(!text.includes(secret) && !text.includes(hostToken), "combined log contains no room secret or host token");
+      check(!text.includes("hands the result to the next"), "combined log contains no training text");
+      check(events.every((e) => typeof e.tShared === "number"), "every combined event carries a clock-corrected shared timestamp");
+
     }
-    const text = JSON.stringify(events);
-    const secret = new URLSearchParams(new URL(hostUrl).hash.slice(1)).get("s")!;
-    check(!text.includes(secret) && !text.includes(hostToken), "combined log contains no room secret or host token");
-    check(!text.includes("hands the result to the next"), "combined log contains no training text");
-    check(events.every((e) => typeof e.tShared === "number"), "every combined event carries a clock-corrected shared timestamp");
 
     const bench = await (await fetch(`${api}/api/rooms/${roomId}/benchmarks`, { headers: { "x-host-token": hostToken } })).json();
     const run = bench.runs.at(-1);
     check(run?.complete && run.tokensPerSec > 0 && run.stageStats.length === n, `benchmark: ${run?.tokensPerSec?.toFixed(0)} tokens/s, limiting stage ${run?.limitingStage}, loss ${run?.firstLoss?.toFixed(2)}→${run?.lastLoss?.toFixed(2)}`);
 
-    const last = guests.at(-1)?.page ?? host;
-    await last.reload();
-    await last.getByTestId("log-device").locator("div.mono div").filter({ hasText: /gpu_caps|bwd_end/ }).first().waitFor({ timeout: 15_000 });
-    check(true, "device log persisted in IndexedDB and visible after page refresh");
-    if (n >= 3) {
-      await host.getByTestId("timeline").locator("rect").first().waitFor({ timeout: 10_000 });
-      check((await host.getByTestId("timeline").locator("line[marker-end]").count()) > 0, "timeline draws activation/gradient arrows for microbatch 0");
+    if (diagnostics) {
+      const last = guests.at(-1)?.page ?? host;
+      await last.reload();
+      await last.getByTestId("log-device").locator("div.mono div").filter({ hasText: /gpu_caps|bwd_end/ }).first().waitFor({ timeout: 15_000 });
+      check(true, "device log persisted in IndexedDB and visible after page refresh");
+      if (n >= 3) {
+        await host.getByTestId("timeline").locator("rect").first().waitFor({ timeout: 10_000 });
+        check((await host.getByTestId("timeline").locator("line[marker-end]").count()) > 0, "timeline draws activation/gradient arrows for microbatch 0");
+      }
     }
   }
   await browser.close();

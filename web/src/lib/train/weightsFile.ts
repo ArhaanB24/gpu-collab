@@ -7,7 +7,6 @@
  * files of all stages together form one complete model (see scripts/merge_weights.py).
  */
 import { RunConfig } from "./config";
-import { Corpus } from "./dataset";
 import { StageSpec, paramShapes } from "./model";
 
 export const WEIGHTS_FORMAT = "gpu-collab/weights@1";
@@ -58,6 +57,13 @@ export function buildWeightsFile(
     if (!def) throw new Error(`weight '${name}' has no shape for stage ${spec.stage}`);
     return { name, shape: def.shape, data };
   });
+  const activations = config.model.activations ?? [];
+  const classifierMetadata = {
+    task: "classification",
+    activation: new Set(activations).size > 1 ? "mixed" : activations[0] ?? "relu",
+    output: "logits",
+    output_activation: config.model.outputActivation ?? "softmax",
+  };
   const metadata = {
     format: WEIGHTS_FORMAT,
     run_id: runId,
@@ -66,7 +72,7 @@ export function buildWeightsFile(
     steps: String(config.steps),
     model: JSON.stringify(config.model),
     // Vocabulary is derived from the training text, so token ids are meaningless without it.
-    vocab_chars: JSON.stringify(new Corpus(config.corpus).chars),
+    ...(config.model.hiddenWidths ? classifierMetadata : config.tokenizer ? { tokenizer: JSON.stringify({ ...config.tokenizer, encoding: "utf8", blockBytes: 1024 }) } : { vocab_chars: JSON.stringify([...new Set(config.corpus)].sort()) }),
   };
   const name = spec.stages === 1 ? "full-model" : `stage${spec.stage + 1}of${spec.stages}`;
   return {

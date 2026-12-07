@@ -59,7 +59,9 @@ def merge(files: list[bytes]) -> bytes:
     missing = sorted(set(range(expected)) - stages_seen)
     if missing:
         raise ValueError(f"missing stage(s) {[m + 1 for m in missing]} of {expected}")
-    header["__metadata__"] = {k: first_meta[k] for k in KEPT_METADATA}
+    header["__metadata__"] = {
+        k: first_meta[k] for k in (*KEPT_METADATA, "tokenizer") if k in first_meta
+    }
     encoded = json.dumps(header).encode()
     encoded += b" " * (-len(encoded) % 8)
     return struct.pack("<Q", len(encoded)) + encoded + bytes(body)

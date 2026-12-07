@@ -13,15 +13,26 @@ export class Corpus {
   readonly vocab: number;
   /** Token id i is chars[i]; needed to interpret saved weights. */
   readonly chars: string[];
-  private readonly tokens: Uint32Array;
+  private readonly tokens: Uint16Array;
 
-  constructor(text: string) {
+  constructor(text: string, tokenizer?: import("./bpe").ByteBpe) {
+    if (tokenizer) {
+      this.chars = [];
+      this.vocab = 256 + tokenizer.merges.length;
+      this.tokens = new Uint16Array(text.length);
+      for (let i = 0; i < text.length; i++) this.tokens[i] = text.charCodeAt(i);
+      return;
+    }
     const chars = [...new Set(text)].sort();
     const index = new Map(chars.map((c, i) => [c, i]));
     this.chars = chars;
     this.vocab = chars.length;
-    // Array.from over a string iterates code points, matching how `chars` was built.
-    this.tokens = Uint32Array.from(Array.from(text), (c) => index.get(c) as number);
+    // Count Unicode code points without allocating a second array of the whole corpus.
+    let length = 0;
+    for (const _char of text) length++;
+    this.tokens = new Uint16Array(length);
+    let offset = 0;
+    for (const char of text) this.tokens[offset++] = index.get(char)!;
   }
 
   get length(): number {

@@ -9,6 +9,7 @@ import { tokensPerStep } from "@/lib/train/config";
 import { testConfig } from "./helpers/pipeline";
 
 const cfg = testConfig();
+cfg.model.layers.push({ type: "nn.Linear" }, { type: "dense" }, { type: "gelu" });
 const B = cfg.microbatchSize, T = cfg.model.seqLen, D = cfg.model.dModel;
 const solo: EngineSpec = { config: cfg, spec: { stage: 0, stages: 1, blockStart: 0, blockEnd: cfg.model.layers.length } };
 const middle: EngineSpec = { config: cfg, spec: { stage: 1, stages: 3, blockStart: 2, blockEnd: 4 } };
@@ -133,5 +134,27 @@ describe("TF.js stage engine vs reference engine", () => {
     const tensors = (await tf.weights()).size;
     expect((await tf.checksum()).length).toBe(tensors);
     tf.dispose();
+  });
+});
+
+describe("classifier hidden activations", () => {
+  it("differentiates every supported activation on negative and positive inputs", async () => {
+    const tf = await import("@tensorflow/tfjs");
+    const { activate } = await import("@/lib/train/tfjs/tfLayers");
+    const { ACTIVATIONS } = await import("@/lib/train/config");
+    await tf.setBackend("cpu");
+    for (const activation of ACTIVATIONS) {
+      tf.tidy(() => {
+        const x = tf.tensor2d([[-1, 0.6]]);
+        const weights = tf.tensor2d([[0.3, 1.2]]);
+        const objective = (v: typeof x) => tf.sum(tf.mul(activate(v, activation), weights));
+        const grad = tf.grad(v => objective(v as typeof x))(x).dataSync();
+        for (let j = 0; j < grad.length; j++) {
+          const delta = tf.tensor2d([j === 0 ? [0.001, 0] : [0, 0.001]]);
+          const numerical = (objective(tf.add(x, delta)).dataSync()[0] - objective(tf.sub(x, delta)).dataSync()[0]) / 0.002;
+          expect(grad[j], activation).toBeCloseTo(numerical, 3);
+        }
+      });
+    }
   });
 });

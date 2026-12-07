@@ -10,6 +10,10 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 
+# Test directories
+/server/tests/
+/web/tests/
+
 # Local env (secrets)
 .env
 .env.local

@@ -46,6 +46,7 @@ export interface JoinParams {
   secret: string;
   name: string;
   hostToken?: string;
+  diagnostics?: boolean;
 }
 
 function persistentClientId(): string {
@@ -74,6 +75,8 @@ export class RoomClient {
   /** Present only during a data-parallel run. */
   private data: DataSession | null = null;
   private params!: JoinParams;
+  private uploadedCorpus: string | null = null;
+  private configQueue: Promise<void> = Promise.resolve();
 
   subscribe = (fn: () => void) => {
     this.listeners.add(fn);
@@ -89,6 +92,8 @@ export class RoomClient {
   // ---- connection ---------------------------------------------------------------------
 
   connect(params: JoinParams): void {
+    this.uploadedCorpus = null;
+    this.configQueue = Promise.resolve();
     this.params = params;
     this.set({ connection: "connecting", error: null });
     const ws = new WebSocket(`${params.apiBase.replace(/^http/, "ws")}/ws/${params.roomId}`);
@@ -133,11 +138,13 @@ export class RoomClient {
     this.set({ me: { id: m.id, host: m.host }, error: null });
     // A reconnect gets a new participant id; the old logger would keep flushing under the stale one.
     this.logger?.stop();
-    this.logger = new DeviceLogger(m.id, (events) => this.ingest(events));
-    this.logger.startFlushing();
-    this.local("info", `joined room as ${m.host ? "host" : "participant"}`);
-    for (let i = 0; i < CLOCK_SAMPLES; i++) setTimeout(() => this.ping(), i * 150);
-    this.telemetryTimer ??= setInterval(() => this.uploadTelemetry(), TELEMETRY_INTERVAL_MS);
+    if (this.params.diagnostics) {
+      this.logger = new DeviceLogger(m.id, (events) => this.ingest(events));
+      this.logger.startFlushing();
+      this.local("info", `joined room as ${m.host ? "host" : "participant"}`);
+      for (let i = 0; i < CLOCK_SAMPLES; i++) setTimeout(() => this.ping(), i * 150);
+      this.telemetryTimer ??= setInterval(() => this.uploadTelemetry(), TELEMETRY_INTERVAL_MS);
+    }
     // The coordinator treats a reconnect as a new participant, so a GPU that is still ready must say so again.
     if (this.snap.gpu.status === "ready") this.sendReady();
   };
@@ -167,7 +174,7 @@ export class RoomClient {
       sendJson: (msg) => this.send(msg),
       toWorker: (msg, transfer) => this.toWorker(msg, transfer),
       log: (msg, sev = "info") => this.local("info", msg, sev),
-      rtcDisabled: new URLSearchParams(location.search).get("rtc") === "off",
+      rtcDisabled: !!this.params.diagnostics && new URLSearchParams(location.search).get("rtc") === "off",
     });
     this.toWorker({ t: "prepare", mode: "data", runId: m.runId, config: m.config, replica: m.replica, replicas: m.replicas });
   }
@@ -192,7 +199,7 @@ export class RoomClient {
 
   private onComplete = (m: { benchmark: BenchmarkRun | null }) => {
     this.closeData();
-    this.set({ outcome: { status: "complete", runId: this.currentRun?.runId ?? "" }, benchmarks: m.benchmark ? [...this.snap.benchmarks.filter((b) => b.runId !== m.benchmark!.runId), m.benchmark] : this.snap.benchmarks });
+    this.set({ outcome: { status: "complete", runId: this.currentRun?.runId ?? "" }, benchmarks: this.params.diagnostics && m.benchmark ? [...this.snap.benchmarks.filter((b) => b.runId !== m.benchmark!.runId), m.benchmark] : this.snap.benchmarks });
     this.currentRun = null;
   };
 
@@ -205,6 +212,7 @@ export class RoomClient {
 
   // The coordinator replays its log tail on every (re)join, so drop events the host already has.
   private onHostLog = (m: { events: LogEvent[] }) => {
+    if (!this.params.diagnostics) return;
     const known = new Set(this.snap.hostLog.map(eventKey));
     const fresh = m.events.filter((e) => !known.has(eventKey(e)));
     if (fresh.length) this.set({ hostLog: [...this.snap.hostLog, ...fresh].slice(-HOST_LOG_CAP) });
@@ -320,6 +328,7 @@ export class RoomClient {
   // ---- logging ------------------------------------------------------------------------
 
   private ingest(events: LogEvent[]) {
+    if (!this.params.diagnostics) return;
     this.set({ localLog: [...this.snap.localLog, ...events].slice(-LIVE_LOG_CAP) });
     void appendEvents(events).then(() => (Math.random() < 0.02 ? trimOldest() : undefined)).catch(() => undefined);
     if (this.snap.telemetryOptIn) this.telemetryBuffer = [...this.telemetryBuffer, ...events].slice(-TELEMETRY_BUFFER_CAP);
@@ -334,22 +343,59 @@ export class RoomClient {
 
   // ---- host actions -------------------------------------------------------------------
 
+  private sendConfig(t: "set_config" | "start" | "sweep", config: RunConfig) {
+    const ws = this.ws;
+    if (!ws) return;
+    this.configQueue = this.configQueue
+      .then(() => this.uploadConfig(ws, t, config))
+      .catch(() => this.set({ error: "Could not upload the training configuration. Reconnect and try again." }));
+  }
+
+  private async uploadConfig(ws: WebSocket, t: string, config: RunConfig) {
+    if (ws !== this.ws || ws.readyState !== WebSocket.OPEN) return;
+    const { corpus, ...settings } = config;
+    const chunkSize = 64 * 1024;
+    if (corpus.length <= chunkSize) {
+      this.send({ t, config });
+      return;
+    }
+    if (this.uploadedCorpus !== corpus) {
+      for (let start = 0; start < corpus.length;) {
+        while (ws.bufferedAmount > 1024 * 1024) {
+          if (ws !== this.ws || ws.readyState !== WebSocket.OPEN) return;
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        if (ws !== this.ws || ws.readyState !== WebSocket.OPEN) return;
+        let end = Math.min(start + chunkSize, corpus.length);
+        // Keep astral Unicode characters intact across JSON messages.
+        const last = corpus.charCodeAt(end - 1);
+        if (end < corpus.length && last >= 0xd800 && last <= 0xdbff) end--;
+        this.send({ t: "corpus_chunk", first: start === 0, text: corpus.slice(start, end) });
+        start = end;
+      }
+      this.uploadedCorpus = corpus;
+    }
+    this.send({ t, config: settings, uploadedCorpus: true });
+  }
+
   setConfig(config: RunConfig): void {
     this.set({ error: null });
-    this.send({ t: "set_config", config });
+    this.sendConfig("set_config", config);
   }
 
   startRun(config: RunConfig): void {
     this.set({ error: null });
-    this.send({ t: "start", config });
+    this.sendConfig("start", config);
   }
 
   startSweep(config: RunConfig): void {
+    if (!this.params.diagnostics) return;
     this.set({ error: null });
-    this.send({ t: "sweep", config });
+    this.sendConfig("sweep", config);
   }
 
   async refreshBenchmarks(): Promise<void> {
+    if (!this.params.diagnostics) return;
     try {
       const res = await fetch(`${this.params.apiBase}/api/rooms/${this.params.roomId}/benchmarks`, {
         headers: { "x-room-secret": this.params.secret, ...(this.params.hostToken ? { "x-host-token": this.params.hostToken } : {}) },

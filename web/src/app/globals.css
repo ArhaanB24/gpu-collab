@@ -8,3 +8,42 @@ body { background: #0b0d12; color: #e4e7ee; font-family: ui-sans-serif, system-u
 .btn-danger { @apply rounded-md bg-red-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-red-500 disabled:opacity-40; }
 .input { @apply rounded-md border border-white/15 bg-black/40 px-2 py-1 text-sm; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+.json-editor { position: relative; }
+.json-editor pre,
+.json-editor textarea {
+  box-sizing: border-box;
+  padding: 0.5rem;
+  border-width: 1px;
+  font-size: 0.75rem;
+  line-height: 1.25rem;
+  letter-spacing: normal;
+  tab-size: 2;
+  white-space: pre;
+  scrollbar-gutter: stable;
+}
+.json-editor pre {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-color: transparent;
+  pointer-events: none;
+}
+.json-editor textarea {
+  position: relative;
+  display: block;
+  width: 100%;
+  resize: vertical;
+  overflow: auto;
+  background: transparent;
+  color: transparent;
+  caret-color: #e4e7ee;
+}
+.json-editor textarea::placeholder { color: #94a3b8; }
+.json-editor textarea::selection { color: transparent; background: rgb(99 102 241 / 35%); }
+
+@media (forced-colors: active) {
+  .json-editor pre { display: none; }
+  .json-editor textarea { color: FieldText; caret-color: FieldText; }
+  .json-editor textarea::selection { color: HighlightText; background: Highlight; }
+}
