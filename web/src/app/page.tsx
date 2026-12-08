@@ -37,7 +37,7 @@ export default function Home() {
   return (
     <main className="mx-auto max-w-2xl space-y-6 p-8">
       <h1 className="text-3xl font-semibold">GPU Collab</h1>
-      <p className="text-white/70">Train a model with up to five people using your browser GPUs. Set up a model, add training text, and share an invite to train together.</p>
+      <p className="text-white/70">Train one model with up to five people, using the GPU in each person’s laptop. Set up your model, add training data, and share an invite. Everyone joins from their browser.</p>
       <section className="panel space-y-3">
         <h2 className="font-medium">Create a room</h2>
         <button className="btn" onClick={create} disabled={busy}>{busy ? "Creating…" : "Create room as host"}</button>

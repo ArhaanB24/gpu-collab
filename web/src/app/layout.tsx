@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import "./globals.css";
 
-export const metadata: Metadata = { title: "GPU Collab", description: "Train one small model together across up to five browser GPUs." };
+export const metadata: Metadata = { title: "GPU Collab", description: "Train one model across up to five laptops. Each participant joins from their browser and contributes their laptop’s GPU." };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
