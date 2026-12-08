@@ -196,12 +196,15 @@ async function main() {
   const host = await hostCtx.newPage();
   host.on("pageerror", (e) => console.log(`[host] pageerror: ${e.message}`));
   await host.goto(WEB);
-  await host.getByRole("button", { name: "Create room as host" }).click();
+  const [createRequest] = await Promise.all([
+    host.waitForRequest(req => req.method() === "POST" && new URL(req.url()).pathname === "/api/rooms"),
+    host.getByRole("button", { name: "Create room as host" }).click(),
+  ]);
   await host.waitForURL(/\/room\?/);
   const hostUrl = host.url();
   const hostToken = new URLSearchParams(new URL(hostUrl).hash.slice(1)).get("h")!;
   const roomId = new URL(hostUrl).searchParams.get("id")!;
-  const api = new URL(hostUrl).searchParams.get("api")!;
+  const api = new URL(createRequest.url()).origin;
   const joinUrl = hostUrl.replace(/&h=[^&]*/, "").replace(/#h=[^&]*&/, "#");
   if (scenario === "data-relay") await host.goto(withRtcOff(hostUrl));
   await host.getByText("connected", { exact: true }).waitFor({ timeout: 15_000 });

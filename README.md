@@ -59,30 +59,9 @@ There is no built-in model or dataset; you bring both.
 
 ## Try it with two computers on one network
 
-The coordinator and web app run on one computer (call it A). The other computers open the site over
-your local network.
-
-1. Find A's local IP address, for example `192.168.1.20`. On macOS, run `ipconfig getifaddr en0`.
-2. On A, build the web app pointed at that address and start both servers on all interfaces:
-
-   ```bash
-   cd web && NEXT_PUBLIC_API_URL=http://192.168.1.20:8000 npx next build && npx next start -H 0.0.0.0 -p 3000
-   cd server && ALLOWED_ORIGINS=http://192.168.1.20:3000 uv run uvicorn app.main:app --host 0.0.0.0 --port 8000
-   ```
-
-   Use the production build (`next build` and `next start`). The dev server blocks requests from other machines.
-3. **On every computer, allow WebGPU on this address.** Browsers only enable WebGPU on secure pages, and
-   a plain `http://` address on your network doesn't count. In Chrome:
-   - open `chrome://flags/#unsafely-treat-insecure-origin-as-secure`
-   - enter `http://192.168.1.20:3000`
-   - set it to **Enabled** and relaunch Chrome.
-4. On A, open `http://192.168.1.20:3000` (the IP, not `localhost`, so the join link works for others)
-   and create a room. Open the join link on the other computers.
-5. For a fair comparison, first train the model with only one device in the room. Then train it again
-   with every device using **Split by data**. The **Benchmark** panel shows both runs side by side.
-
-If a computer says WebGPU is not available, the Chrome flag did not apply. Check the address and that
-Chrome was relaunched. If macOS asks whether to accept incoming connections, allow it.
+Open the deployed website on the host laptop, create a room, and share its guest invite with
+the other laptops. The deployed frontend connects everyone to the Render coordinator.
+For local development with multiple laptops, use the HTTPS tunnel described under Deploying.
 
 ## Train a feed-forward classifier
 
@@ -255,8 +234,8 @@ includes the model definition and the character vocabulary, which you need to ma
 
 ## Deploying
 
-The deployed UI uses the configured coordinator automatically. Benchmarks, sweeps, trace views,
-device log exports, and telemetry controls are available only when opening the local development
+The deployed UI connects to `https://gpu-collab.onrender.com`. Participants can download their own current run log. Benchmarks, sweeps, detailed trace views,
+full device log exports, and telemetry controls are available only when opening the local development
 app through the configured ngrok hostname. Set `DEV_TUNNEL_HOST` in `web/.env.local` if your hostname
 differs from the current default. Point the tunnel at the Next.js dev server on port 3000. Next.js
 proxies coordinator requests to port 8000. If the coordinator has an origin allowlist, include
@@ -264,8 +243,6 @@ the tunnel's full HTTPS origin.
 
 **Web app (any static-capable Next.js host, for example Vercel):**
 - Set the root directory to `web`.
-- Set `NEXT_PUBLIC_API_URL=https://<coordinator-host>`. It must be `https`: a page served over https
-  cannot open an unencrypted WebSocket.
 - Optional: `NEXT_PUBLIC_STUN_URLS` (comma separated) lets devices on different networks find a direct
   route. The STUN server sees each device's public IP address.
 

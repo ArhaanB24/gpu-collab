@@ -2,7 +2,7 @@
 
 /** Landing page: create a room (becomes host) or paste a join link. */
 import { useState } from "react";
-import { buildLink, defaultApiBase, isDevTunnel, parseLink } from "@/lib/room/links";
+import { buildLink, coordinatorOrigin, parseLink } from "@/lib/room/links";
 
 export default function Home() {
   const [joinLink, setJoinLink] = useState("");
@@ -10,14 +10,14 @@ export default function Home() {
   const [busy, setBusy] = useState(false);
 
   async function create() {
-    const api = isDevTunnel(window.location.hostname) ? window.location.origin : defaultApiBase();
+    const api = coordinatorOrigin();
     setBusy(true);
     setError("");
     try {
       const res = await fetch(`${api}/api/rooms`, { method: "POST" });
       if (!res.ok) throw new Error(`coordinator returned ${res.status}`);
       const room = await res.json();
-      window.location.href = buildLink(window.location.origin, { roomId: room.roomId, apiBase: api, secret: room.joinSecret, hostToken: room.hostToken }, true);
+      window.location.href = buildLink(window.location.origin, { roomId: room.roomId, secret: room.joinSecret, hostToken: room.hostToken }, true);
     } catch (e) {
       setError(`Could not reach the coordinator at ${api}: ${(e as Error).message}`);
       setBusy(false);
@@ -27,8 +27,9 @@ export default function Home() {
   function join() {
     try {
       const url = new URL(joinLink.trim());
-      if (!parseLink(url.search, url.hash)) throw new Error("not a room link");
-      window.location.href = url.toString();
+      const room = parseLink(url.search, url.hash);
+      if (!room) throw new Error("not a room link");
+      window.location.href = buildLink(window.location.origin, room, false);
     } catch {
       setError("That does not look like a room link.");
     }

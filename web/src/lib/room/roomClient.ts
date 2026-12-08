@@ -3,6 +3,7 @@
  * upload, and exposes an observable snapshot for React. Separate from the UI so the training
  * hot path (worker) and the network never depend on component lifecycles.
  */
+import { coordinatorOrigin } from "./links";
 import { DeviceLogger } from "../logging/deviceLogger";
 import { LogEvent, toJsonl } from "../logging/events";
 import { appendEvents, trimOldest } from "../logging/idb";
@@ -41,7 +42,6 @@ export interface RoomSnapshot {
 }
 
 export interface JoinParams {
-  apiBase: string;
   roomId: string;
   secret: string;
   name: string;
@@ -97,7 +97,7 @@ export class RoomClient {
     this.configQueue = Promise.resolve();
     this.params = params;
     this.set({ connection: "connecting", error: null });
-    const ws = new WebSocket(`${params.apiBase.replace(/^http/, "ws")}/ws/${params.roomId}`);
+    const ws = new WebSocket(`${coordinatorOrigin().replace(/^http/, "ws")}/ws/${params.roomId}`);
     ws.binaryType = "arraybuffer";
     this.ws = ws;
     ws.onopen = () => {
@@ -421,7 +421,7 @@ export class RoomClient {
   async refreshBenchmarks(): Promise<void> {
     if (!this.params.diagnostics) return;
     try {
-      const res = await fetch(`${this.params.apiBase}/api/rooms/${this.params.roomId}/benchmarks`, {
+      const res = await fetch(`${coordinatorOrigin()}/api/rooms/${this.params.roomId}/benchmarks`, {
         headers: { "x-room-secret": this.params.secret, ...(this.params.hostToken ? { "x-host-token": this.params.hostToken } : {}) },
       });
       if (res.ok) this.set({ benchmarks: (await res.json()).runs });
@@ -431,7 +431,7 @@ export class RoomClient {
   }
 
   async downloadCombinedLog(): Promise<string> {
-    const res = await fetch(`${this.params.apiBase}/api/rooms/${this.params.roomId}/log.jsonl`, { headers: { "x-host-token": this.params.hostToken ?? "" } });
+    const res = await fetch(`${coordinatorOrigin()}/api/rooms/${this.params.roomId}/log.jsonl`, { headers: { "x-host-token": this.params.hostToken ?? "" } });
     if (!res.ok) throw new Error(`log export failed (${res.status})`);
     return res.text();
   }
