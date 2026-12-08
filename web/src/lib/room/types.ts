@@ -76,7 +76,7 @@ export interface LobbyMessage {
   preview: PlanEntry[];
   /** What the host selected; the corpus text itself is never broadcast, only its size and hash. */
   config: ConfigSummary | null;
-  run: { runId: string; mode: Parallelism; plan: PlanEntry[]; steps: number } | null;
+  run: { runId: string; mode: Parallelism; plan: PlanEntry[]; steps: number; completedSteps: number } | null;
   outcome: Outcome | null;
 }
 

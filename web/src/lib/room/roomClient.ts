@@ -4,7 +4,7 @@
  * hot path (worker) and the network never depend on component lifecycles.
  */
 import { DeviceLogger } from "../logging/deviceLogger";
-import { LogEvent } from "../logging/events";
+import { LogEvent, toJsonl } from "../logging/events";
 import { appendEvents, trimOldest } from "../logging/idb";
 import { RunConfig } from "../train/config";
 import { FromWorker, ToWorker } from "../train/workerProtocol";
@@ -66,6 +66,7 @@ export class RoomClient {
     connection: "idle", error: null, me: null, lobby: null, gpu: { status: "off" }, telemetryOptIn: false,
     localLog: [], hostLog: [], losses: [], steps: [], outcome: null, weights: null, benchmarks: [], clock: null,
   };
+  private recentRunEvents: LogEvent[] = [];
   private logger: DeviceLogger | null = null;
   private telemetryBuffer: LogEvent[] = [];
   private telemetryTimer: ReturnType<typeof setInterval> | null = null;
@@ -128,7 +129,7 @@ export class RoomClient {
 
   private onJson(m: { t: string } & Record<string, unknown>) {
     const handlers: Record<string, (x: never) => void> = {
-      welcome: this.onWelcome, lobby: this.onLobby, plan: this.onPlan, go: this.onGo, pong: this.onPong, rtc_signal: this.onRtcSignal,
+      progress: this.onProgress, welcome: this.onWelcome, lobby: this.onLobby, plan: this.onPlan, go: this.onGo, pong: this.onPong, rtc_signal: this.onRtcSignal,
       log: this.onHostLog, loss: this.onLoss, run_failed: this.onRunEnd, run_stopped: this.onRunEnd, run_complete: this.onComplete, error: this.onServerError,
     };
     handlers[m.t]?.(m as never);
@@ -138,9 +139,9 @@ export class RoomClient {
     this.set({ me: { id: m.id, host: m.host }, error: null });
     // A reconnect gets a new participant id; the old logger would keep flushing under the stale one.
     this.logger?.stop();
+    this.logger = new DeviceLogger(m.id, (events) => this.ingest(events));
+    this.logger.startFlushing();
     if (this.params.diagnostics) {
-      this.logger = new DeviceLogger(m.id, (events) => this.ingest(events));
-      this.logger.startFlushing();
       this.local("info", `joined room as ${m.host ? "host" : "participant"}`);
       for (let i = 0; i < CLOCK_SAMPLES; i++) setTimeout(() => this.ping(), i * 150);
       this.telemetryTimer ??= setInterval(() => this.uploadTelemetry(), TELEMETRY_INTERVAL_MS);
@@ -149,10 +150,18 @@ export class RoomClient {
     if (this.snap.gpu.status === "ready") this.sendReady();
   };
 
+  private onProgress = (m: { runId: string; completedSteps: number }) => {
+    const lobby = this.snap.lobby;
+    if (lobby?.run?.runId === m.runId && lobby.run) {
+      this.set({ lobby: { ...lobby, run: { ...lobby.run, completedSteps: m.completedSteps } } });
+    }
+  };
+
   private onLobby = (m: LobbyMessage) => this.set({ lobby: m });
 
   private onPlan = (m: PlanMessage) => {
     this.closeData();
+    this.recentRunEvents = [];
     if (m.mode === "data") return this.onDataPlan(m);
     const mine = m.plan[m.stage];
     this.currentRun = { runId: m.runId, stage: m.stage };
@@ -327,8 +336,23 @@ export class RoomClient {
 
   // ---- logging ------------------------------------------------------------------------
 
+  deviceRunLog(runId: string): string {
+    this.logger?.flush();
+    const events = this.params.diagnostics ? this.snap.localLog : this.recentRunEvents;
+    return toJsonl(events.filter(e => e.run === runId).sort((a, b) => a.tWall - b.tWall));
+  }
+
   private ingest(events: LogEvent[]) {
-    if (!this.params.diagnostics) return;
+    if (!this.params.diagnostics) {
+      const runId = this.currentRun?.runId ?? this.snap.outcome?.runId;
+      if (runId) {
+        for (const event of events) if (event.run === runId) this.recentRunEvents.push(event);
+        if (this.recentRunEvents.length > LIVE_LOG_CAP) {
+          this.recentRunEvents.splice(0, this.recentRunEvents.length - LIVE_LOG_CAP);
+        }
+      }
+      return;
+    }
     this.set({ localLog: [...this.snap.localLog, ...events].slice(-LIVE_LOG_CAP) });
     void appendEvents(events).then(() => (Math.random() < 0.02 ? trimOldest() : undefined)).catch(() => undefined);
     if (this.snap.telemetryOptIn) this.telemetryBuffer = [...this.telemetryBuffer, ...events].slice(-TELEMETRY_BUFFER_CAP);

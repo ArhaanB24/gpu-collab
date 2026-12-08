@@ -190,6 +190,7 @@ class Room(RunsMixin, RelayMixin, DataModeMixin):
             "mode": self.run.config.parallelism,
             "plan": [a.to_wire() for a in self.run.plan],
             "steps": self.run.config.steps,
+            "completedSteps": self.run.config.steps if self.state == "complete" else self.run.completed_steps,
         }
 
     def broadcast_lobby(self) -> None:
@@ -398,6 +399,13 @@ class Room(RunsMixin, RelayMixin, DataModeMixin):
             )
         ):
             return
+        step = clean["step"]
+        if self.state != "running" or type(step) is not int or not 0 <= step < run.config.steps:
+            return
+        previous = run.completed_steps
+        run.completed_by_stage[p.stage] = max(run.completed_by_stage.get(p.stage, 0), step + 1)
+        if run.completed_steps > previous:
+            self.broadcast({"t": "progress", "runId": run.run_id, "completedSteps": run.completed_steps})
         run.record["stepStats"].append(clean)
         run.last_progress = time.monotonic()
         self._to_hosts({"t": "step_stats", "runId": run.run_id, "stats": clean})

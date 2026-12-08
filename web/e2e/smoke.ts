@@ -261,6 +261,13 @@ async function main() {
     await host.getByTestId("run-outcome").waitFor({ timeout: 30_000 });
     const outcome = await host.getByTestId("run-outcome").innerText();
     check(outcome.includes(`failing stage ${n - 1}`), `disconnect identifies failing stage ${n - 1}: "${outcome.split("\n")[0]}"`);
+    const [log] = await Promise.all([
+      host.waitForEvent("download"),
+      host.getByRole("button", { name: "Download this device’s run log" }).click(),
+    ]);
+    const events = readFileSync((await log.path())!, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    check(events.some(e => e.kind === "plan") && events.some(e => e.kind === "error")
+      && events.every(e => e.run && log.suggestedFilename().includes(e.run)), "device log includes the assignment and failure for this run");
     if (n > 2) {
       await uploadModel(host, 3);
       await host.getByRole("button", { name: new RegExp(`Start training \\(${n - 1} device`) }).click();

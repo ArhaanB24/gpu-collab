@@ -198,7 +198,7 @@ export function ModelEditor({ text, onChange, disabled }: {
           <button type="button" className="btn-ghost" onClick={() => updateLayers([...layers, { type: "attention", heads: 1 }])}>Add attention</button>
           <button type="button" className="btn-ghost" onClick={() => updateLayers([...layers, { type: "mlp", hidden: 128 }])}>Add MLP</button>
           <button type="button" className="btn-ghost" onClick={() => updateLayers([...layers, { type: "conv", kernel: 3 }])}>Add convolution</button>
-          <button type="button" className="btn-ghost" onClick={() => updateLayers([...layers, { type: "nn.Linear" }])}>Add nn.Linear</button>
+          <button type="button" className="btn-ghost" onClick={() => updateLayers([...layers, { type: "nn.Linear" }])}>Add linear layer</button>
           <button type="button" className="btn-ghost" onClick={() => updateLayers([...layers, { type: "dense" }])}>Add dense</button>
           <button type="button" className="btn-ghost" onClick={() => updateLayers([...layers, { type: "gelu" }])}>Add GELU</button>
           <button type="button" className="btn-ghost" disabled={layers.length <= 1} onClick={() => updateLayers(layers.slice(0, -1))}>Remove last entry</button>

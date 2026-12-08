@@ -17,6 +17,19 @@ def start_run(users, steps_cfg=CFG):
     return plans
 
 
+def test_progress_counts_steps_completed_by_every_device(env):
+    client, room = env
+    users = join_ready(client, room, 2)
+    run_id = start_run(users)[0]["runId"]
+    stats = dict(computeMs=1, waitMs=0, transferMs=0, wallMs=1, bytesSent=0, bytesRecv=0)
+    for device, step in [(0, 0), (0, 1), (1, 0), (1, 1)]:
+        users[device].send(t="step_stats", runId=run_id, stats={**stats, "step": step})
+    for user in users:
+        assert [user.until("progress")["completedSteps"] for _ in range(2)] == [1, 2]
+    for user in users:
+        user.close()
+
+
 def test_planner_needs_a_layer_per_device():
     with pytest.raises(ValueError, match="not enough layers"):
         plan_stages(2, ["a", "b", "c"])

@@ -71,6 +71,14 @@ class ActiveRun:
     routes: dict[tuple[int, int], str] = field(default_factory=dict)
     final_checksums: dict[int, list[float]] = field(default_factory=dict)
 
+    completed_by_stage: dict[int, int] = field(default_factory=dict)
+
+    @property
+    def completed_steps(self) -> int:
+        if len(self.completed_by_stage) < self.stages:
+            return 0
+        return min(self.completed_by_stage.values())
+
     @property
     def stages(self) -> int:
         return len(self.plan)

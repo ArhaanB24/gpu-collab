@@ -85,6 +85,8 @@ export function RoomView() {
   const summary = lobby?.config ?? null;
   const runMode = lobby?.run?.mode ?? summary?.parallelism ?? "pipeline";
   const unit = runMode === "data" ? "replica" : "stage";
+  const run = lobby?.run;
+  const completed = state === "complete" ? run?.steps ?? 0 : run?.completedSteps ?? 0;
   const lastStep = snap.steps.at(-1);
   // Only this device's own step stats reach it, so only its own share can be shown.
   const shareOf = (replica: number) =>
@@ -164,6 +166,29 @@ export function RoomView() {
             </div>
           )}
           {active && <button className="btn-danger" onClick={() => client.stop()} data-testid="stop-button">Stop run</button>}
+        </section>
+      )}
+
+      {run && state !== "lobby" && (
+        <section className="panel space-y-2" aria-labelledby="training-progress">
+          <div className="flex items-baseline justify-between gap-2">
+            <h2 id="training-progress" className="font-medium">Training progress</h2>
+            <span className="tabular-nums">{Math.floor(100 * completed / run.steps)}%</span>
+          </div>
+          <progress aria-labelledby="training-progress" value={completed} max={run.steps}
+            className="block h-3 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-slate-700 [&::-webkit-progress-value]:bg-indigo-500 [&::-moz-progress-bar]:bg-indigo-500" />
+          <p className="text-sm text-white/70">{completed.toLocaleString()} of {run.steps.toLocaleString()} steps completed
+            {state === "starting" && " · Preparing devices"}
+            {state === "running" && completed === run.steps && " · Finalizing run"}
+            {state === "complete" && " · Training complete"}
+            {state === "stopped" && " · Run stopped"}
+            {state === "failed" && " · Run failed"}
+          </p>
+          {run.plan.some(a => a.deviceId === me?.id) && (
+            <button className="btn-ghost" onClick={() => downloadText(
+              `device-log-${run.runId}-${me?.id}.jsonl`, client.deviceRunLog(run.runId),
+            )}>Download this device’s run log</button>
+          )}
         </section>
       )}
 
