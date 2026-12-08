@@ -50,6 +50,11 @@ def test_unknown_parallelism_rejected() -> None:
         RunCfg.model_validate(cfg(parallelism="both"))
 
 
+@pytest.mark.parametrize("mode", ["data", "pipeline"])
+def test_long_runs_accepted(mode: str) -> None:
+    assert RunCfg.model_validate(cfg(parallelism=mode, steps=100_000)).steps == 100_000
+
+
 def test_data_mode_large_model_accepted() -> None:
     big = {"dModel": 1024, "layers": [{"type": "mlp", "hidden": 4096}] * 8}
     run = RunCfg.model_validate(cfg(parallelism="data", model=big))

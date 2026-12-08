@@ -33,6 +33,11 @@ describe("parseRunFile", () => {
     expect(r.ok && r.config.parallelism).toBe("pipeline");
   });
 
+  it.each(["data", "pipeline"])("accepts long %s runs", (mode) => {
+    const r = parseRunFile(withEdit(d => { d.training.parallelism = mode; d.training.steps = 100_000; }), TEST_CORPUS);
+    expect(r.ok && r.config.steps).toBe(100_000);
+  });
+
   it("reads training.parallelism", () => {
     const r = parseRunFile(withEdit((d) => { d.training.parallelism = "data"; }), TEST_CORPUS);
     expect(r.ok && r.config.parallelism).toBe("data");

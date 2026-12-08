@@ -48,7 +48,7 @@ export function ModelHelpDialog({ onClose }: { onClose: () => void }) {
         <p className="text-sm text-white/70"><strong>Pipeline.</strong> Devices take consecutive groups of layers, so you need at least one layer per device. Set <code>microbatchSize</code> to {range(LIMITS.training.pipeline.microbatchSize)} and <code>microbatches</code> to {range(LIMITS.training.pipeline.microbatches)}. This mode is the default when the JSON omits <code>training.parallelism</code>.</p>
         <h3 className="text-sm font-medium">Model limits</h3>
         <p className="text-sm text-white/70">Width {range(LIMITS.dModel)} · sequence length {range(LIMITS.seqLen)} · heads {range(LIMITS.layers.attention.heads)} · MLP hidden width {range(LIMITS.layers.mlp.hidden)} · convolution kernel {range(LIMITS.layers.conv.kernel)}.</p>
-        <p className="text-sm text-white/70">Use up to {MAX_LAYERS} layers after expanding repeats and {range(LIMITS.training.steps)} training steps. Learning rate and Adam epsilon must be positive and at most 1. Each device tests whether its share fits in GPU memory before training begins.</p>
+        <p className="text-sm text-white/70">Use up to {MAX_LAYERS} layers after expanding repeats. Enter a positive whole number for training steps. Learning rate and Adam epsilon must be positive and at most 1. Each device tests whether its share fits in GPU memory before training begins.</p>
         <div className="sticky -bottom-5 -mb-5 flex gap-2 bg-[#12151c] pb-5 pt-2">
           <CopyButton text={EXAMPLE_MODEL_JSON} label="Copy example" />
           <button className="btn" onClick={onClose} autoFocus>Close</button>

@@ -29,7 +29,6 @@ const PRESETS = {
 const FIELDS = [
   { section: "model", key: "dModel", label: "Model width", values: [32, 64, 128, 256, 512] },
   { section: "model", key: "seqLen", label: "Sequence length", values: [16, 32, 64, 128, 256] },
-  { section: "training", key: "steps", label: "Training steps", values: [5, 10, 20, 50, 100, 200] },
   { section: "training", key: "microbatchSize", label: "Sequences per microbatch", values: [1, 2, 4, 8] },
   { section: "training", key: "microbatches", label: "Microbatches per step", values: [2, 4, 8, 16, 32] },
   { section: "training", key: "lr", label: "Learning rate", values: [0.0001, 0.001, 0.003, 0.01] },
@@ -169,6 +168,14 @@ export function ModelEditor({ text, onChange, disabled }: {
       )}
       {doc && (
         <div className="grid grid-cols-2 gap-2">
+          <label className="min-w-0 space-y-1 text-xs text-white/70">
+            <span>Training steps</span>
+            <input className="input w-full" type="number" min={1} step={1}
+              value={typeof doc.training.steps === "number" ? doc.training.steps : ""}
+              onChange={e => onChange(JSON.stringify({
+                ...doc, training: { ...doc.training, steps: e.currentTarget.valueAsNumber },
+              }, null, 2))} />
+          </label>
           {FIELDS.filter(field => !classifier || field.section === "training").map(({ section, key, label, values }) => {
             const current = doc[section][key];
             const options = typeof current === "number" ? [...new Set([...values, current])].sort((a, b) => a - b) : values;

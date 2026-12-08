@@ -11,7 +11,7 @@
   "training": {
     "pipeline": { "microbatchSize": [1, 8], "microbatches": [1, 32] },
     "data": { "microbatchSize": [1, 64], "microbatches": [1, 256], "syncEvery": [1, 16] },
-    "steps": [1, 500]
+    "steps": [1, 9007199254740991]
   },
   "maxBoundaryBytes": 8388608
 }
